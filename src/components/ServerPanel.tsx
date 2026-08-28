@@ -86,6 +86,7 @@ const NAV_ITEMS: { key: PanelSection; labelKey: string; icon: string }[] = [
 export default function ServerPanel({ sessionId, connHost, connUsername, initialSection = 'dashboard', jumpToPath, setJumpToPath, termRef, onStartUpload, onUploadComplete, appSettings, onToggleAutoReconnect, onUpdateSettings, onShowToast }: ServerPanelProps) {
   const { t } = useTranslation()
   const [activeSection, setActiveSectionRaw] = useState<PanelSection>((initialSection && NAV_ITEMS.some(s => s.key === initialSection) ? initialSection : 'dashboard') as PanelSection)
+  const [terminalOpened, setTerminalOpened] = useState(initialSection === 'terminal')
   const cdHereRef = useRef<string | null>(null)
   const fileBrowserRef = useRef<FileBrowserHandle | null>(null)
 
@@ -95,11 +96,13 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
   // Sync activeSection when initialSection changes (redundant with key remount, kept as safety net)
   useEffect(() => {
     if (initialSection && NAV_ITEMS.some(s => s.key === initialSection)) {
+      if (initialSection === 'terminal') setTerminalOpened(true)
       setActiveSectionRaw(initialSection as PanelSection)
     }
   }, [initialSection])
 
   const setActiveSection = (key: PanelSection) => {
+    if (key === 'terminal') setTerminalOpened(true)
     setActiveSectionRaw(key)
     if (panelKey) invoke('ui_state_set', { key: panelKey, value: key }).catch(() => {})
   }
@@ -219,8 +222,8 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
         ))}
       </nav>
       <div className={`sp-content ${activeSection === 'terminal' ? 'terminal-active' : ''}`}>
-        {/* Terminal always mounted to preserve SSH session */}
-        <div style={{ display: activeSection === 'terminal' ? 'block' : 'none', height: '100%' }}>
+        {/* Mount once it is visible, then keep it mounted to preserve the SSH session. */}
+        {terminalOpened && <div style={{ display: activeSection === 'terminal' ? 'block' : 'none', height: '100%' }}>
           <TerminalTabs
             ref={termRef}
             sessionId={sessionId}
@@ -228,7 +231,7 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
             theme={appSettings?.theme || 'dark'}
             onShowToast={onShowToast}
           />
-        </div>
+        </div>}
         {/* Files always mounted to preserve state and avoid reload flash */}
         <div style={{ display: activeSection === 'files' ? 'block' : 'none', height: '100%' }}>
           <FileBrowser sessionId={sessionId} connHost={connHost} jumpToPath={jumpToPath} ref={fileBrowserRef} onCdHere={handleCdHere} onStartUpload={onStartUpload} onNavigateToSoftware={() => setActiveSection('software')} />
