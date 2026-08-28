@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { open } from '@tauri-apps/plugin-shell'
 import { useTranslation } from 'react-i18next'
 import EditSite from './EditSite'
 import ServiceUnavailable from './ServiceUnavailable'
@@ -25,6 +26,27 @@ interface SiteInfo {
   hotlink_response: string
   hotlink_allow_empty_referer: boolean
   created_at: number
+  port: number
+  access_host: string
+}
+
+interface SitePortStatus {
+  port: number
+  available: boolean
+  reason: 'available' | 'nginx' | 'container' | 'process'
+}
+
+type PortState = 'checking' | 'available' | 'occupied' | 'invalid' | 'error'
+
+const SITE_PORT_MIN = 10000
+const SITE_PORT_MAX = 29999
+
+function siteAccessUrl(site: SiteInfo) {
+  const host = site.access_host.includes(':') && !site.access_host.startsWith('[')
+    ? `[${site.access_host}]`
+    : site.access_host
+  const protocol = site.ssl && site.port === 443 ? 'https' : 'http'
+  return `${protocol}://${host}:${site.port}`
 }
 
 interface SitesPanelProps {
@@ -270,15 +292,17 @@ export default function SitesPanel({ sessionId, onOpenFolder, visible, onNavigat
               <div className="sites-grid">
               {sites
                 .filter(s => !searchQuery || s.domain.toLowerCase().includes(searchQuery.toLowerCase()))
-                .map((site) => (
+                .map((site) => {
+                  const accessUrl = siteAccessUrl(site)
+                  return (
                 <div className={`site-card ${site.enabled ? 'running' : 'stopped'}`} key={site.config_path}>
                   <div className="site-card-header">
                     <div className="site-domain">
                       <span
                         className="site-domain-text"
                         style={{ cursor: 'pointer', textDecoration: 'underline', textDecorationStyle: 'dashed' }}
-                        onClick={() => openEdit(site)}
-                        title="Click to edit site"
+                        onClick={() => open(accessUrl)}
+                        title={t('sites.visitSite')}
                       >
                         {site.domain}
                       </span>
@@ -298,6 +322,13 @@ export default function SitesPanel({ sessionId, onOpenFolder, visible, onNavigat
                         <span className="site-info-value">PHP {site.php_version}</span>
                       </div>
                     )}
+                    <div className="site-info-row">
+                      <span
+                        className="site-info-value mono site-root-link"
+                        onClick={() => open(accessUrl)}
+                        title={t('sites.visitSite')}
+                      >{accessUrl}</span>
+                    </div>
                   </div>
                   <div className="site-card-actions">
                     <button
@@ -320,7 +351,8 @@ export default function SitesPanel({ sessionId, onOpenFolder, visible, onNavigat
                     🗑️
                   </button>
                 </div>
-              ))}
+                  )
+                })}
             </div>
             </>
           )}
@@ -442,6 +474,9 @@ function CreateSiteForm({
   const [phpVersions, setPhpVersions] = useState<string[]>([])
   const [useSsl, setUseSsl] = useState(false)
   const [creating, setCreating] = useState(false)
+  const [port, setPort] = useState('')
+  const [portState, setPortState] = useState<PortState>('checking')
+  const [portReason, setPortReason] = useState<SitePortStatus['reason']>('available')
 
   // Nginx install prompt dialog (unused, kept for future use)
   const [_showNginxPrompt, _setShowNginxPrompt] = useState(false)
@@ -454,7 +489,37 @@ function CreateSiteForm({
 
   useEffect(() => {
     invoke<string[]>('server_list_php_versions', { sessionId }).then(setPhpVersions).catch(() => {})
+    invoke<number>('server_recommend_site_port', { sessionId })
+      .then(value => setPort(String(value)))
+      .catch(() => setPortState('error'))
   }, [sessionId])
+
+  useEffect(() => {
+    const value = Number(port)
+    if (!Number.isInteger(value) || value < SITE_PORT_MIN || value > SITE_PORT_MAX) {
+      setPortState('invalid')
+      return
+    }
+
+    let cancelled = false
+    setPortState('checking')
+    const timer = window.setTimeout(() => {
+      invoke<SitePortStatus>('server_check_site_port', { sessionId, port: value })
+        .then(status => {
+          if (cancelled) return
+          setPortReason(status.reason)
+          setPortState(status.available ? 'available' : 'occupied')
+        })
+        .catch(() => {
+          if (!cancelled) setPortState('error')
+        })
+    }, 400)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [port, sessionId])
 
   useEffect(() => {
     if (domain) {
@@ -470,6 +535,23 @@ function CreateSiteForm({
   const handleCreate = async () => {
     if (!domain.trim()) {
       onError('Please enter a domain name')
+      return
+    }
+
+    const selectedPort = Number(port)
+    if (!Number.isInteger(selectedPort) || selectedPort < SITE_PORT_MIN || selectedPort > SITE_PORT_MAX) {
+      setPortState('invalid')
+      return
+    }
+
+    try {
+      setPortState('checking')
+      const status = await invoke<SitePortStatus>('server_check_site_port', { sessionId, port: selectedPort })
+      setPortReason(status.reason)
+      setPortState(status.available ? 'available' : 'occupied')
+      if (!status.available) return
+    } catch {
+      setPortState('error')
       return
     }
     
@@ -494,6 +576,7 @@ function CreateSiteForm({
       const result = await invoke<string>('server_create_site', {
         sessionId,
         domain: domain.trim(),
+        port: selectedPort,
         root: root.trim() || `/www/wwwroot/${domain.trim()}`,
         phpVersion,
         runningDir: '/',
@@ -564,6 +647,25 @@ function CreateSiteForm({
           value={root}
           onChange={(e) => setRoot(e.target.value)}
         />
+      </div>
+
+      <div className="create-field">
+        <label>{t('sites.accessPort')}</label>
+        <input
+          type="text"
+          inputMode="numeric"
+          className={`create-input site-port-input ${portState}`}
+          placeholder={`${SITE_PORT_MIN}-${SITE_PORT_MAX}`}
+          value={port}
+          onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))}
+        />
+        <div className={`site-port-status ${portState}`}>
+          {portState === 'checking' && `● ${t('sites.portChecking')}`}
+          {portState === 'available' && `✓ ${t('sites.portAvailable')}`}
+          {portState === 'occupied' && `✕ ${t(`sites.portOccupied.${portReason}`)}`}
+          {portState === 'invalid' && `✕ ${t('sites.portInvalid', { min: SITE_PORT_MIN, max: SITE_PORT_MAX })}`}
+          {portState === 'error' && `! ${t('sites.portCheckFailed')}`}
+        </div>
       </div>
 
       <div className="create-field">
@@ -642,7 +744,7 @@ function CreateSiteForm({
         <button
           className="install-btn"
           onClick={handleCreate}
-          disabled={creating || !domain.trim()}
+          disabled={creating || !domain.trim() || portState !== 'available'}
         >
           {creating ? t('sites.creating') : t('sites.createSite')}
         </button>

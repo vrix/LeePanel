@@ -671,6 +671,17 @@
     "createNewSite": "新規サイトを作成",
     "domainName": "ドメイン名",
     "webRoot": "ウェブルート",
+    "accessPort": "アクセスポート",
+    "portChecking": "ポートの使用状況を確認中...",
+    "portAvailable": "ポートは使用可能です",
+    "portOccupied": {
+      "nginx": "ポートは別の Nginx サイトに割り当てられています",
+      "container": "ポートは Docker または Podman コンテナが使用しています",
+      "process": "ポートはシステムプロセスが使用しています"
+    },
+    "portInvalid": "ポートは {{min}}～{{max}} の範囲で指定してください",
+    "portCheckFailed": "ポートが使用可能か確認できません",
+    "visitSite": "サイトを開く",
     "phpVersion": "PHP バージョン",
     "noneStatic": "なし（静的サイト）",
     "enableSsl": "SSL を有効化（certbot 経由で Let's Encrypt）",

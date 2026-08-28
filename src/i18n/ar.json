@@ -671,6 +671,17 @@
     "createNewSite": "إنشاء موقع جديد",
     "domainName": "اسم النطاق",
     "webRoot": "جذر الويب",
+    "accessPort": "منفذ الوصول",
+    "portChecking": "جارٍ التحقق من توفر المنفذ...",
+    "portAvailable": "المنفذ متاح",
+    "portOccupied": {
+      "nginx": "المنفذ مخصص بالفعل لموقع Nginx آخر",
+      "container": "المنفذ مستخدم بواسطة حاوية Docker أو Podman",
+      "process": "المنفذ مستخدم بواسطة عملية في النظام"
+    },
+    "portInvalid": "يجب أن يكون المنفذ بين {{min}} و{{max}}",
+    "portCheckFailed": "تعذر التحقق من توفر المنفذ",
+    "visitSite": "فتح الموقع",
     "phpVersion": "إصدار PHP",
     "noneStatic": "بدون (موقع ثابت)",
     "enableSsl": "تفعيل SSL (Let's Encrypt عبر certbot)",

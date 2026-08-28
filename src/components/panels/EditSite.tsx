@@ -22,7 +22,19 @@ interface SiteInfo {
   hotlink_response: string
   hotlink_allow_empty_referer: boolean
   created_at: number
+  port: number
 }
+
+interface SitePortStatus {
+  port: number
+  available: boolean
+  reason: 'available' | 'nginx' | 'container' | 'process'
+}
+
+type PortState = 'checking' | 'available' | 'occupied' | 'invalid' | 'error'
+
+const SITE_PORT_MIN = 10000
+const SITE_PORT_MAX = 29999
 
 const REWRITE_TEMPLATES: Record<string, string> = {
   WordPress: `location / {
@@ -80,6 +92,9 @@ export default function EditSite({
   const { t } = useTranslation()
   const [domains, setDomains] = useState(site.domains.split(' ').filter(Boolean).join('\n'))
   const [root, setRoot] = useState(site.root)
+  const [port, setPort] = useState(String(site.port))
+  const [portState, setPortState] = useState<PortState>('available')
+  const [portReason, setPortReason] = useState<SitePortStatus['reason']>('available')
   const [phpVersion, setPhpVersion] = useState(site.php_version || '')
   const [phpVersions, setPhpVersions] = useState<string[]>([])
   const [indexFiles, setIndexFiles] = useState('index.php\nindex.html\nindex.htm')
@@ -149,6 +164,37 @@ export default function EditSite({
       .catch(() => {})
   }, [sessionId])
 
+  useEffect(() => {
+    const value = Number(port)
+    if (Number.isInteger(value) && value === site.port) {
+      setPortState('available')
+      return
+    }
+    if (!Number.isInteger(value) || value < SITE_PORT_MIN || value > SITE_PORT_MAX) {
+      setPortState('invalid')
+      return
+    }
+
+    let cancelled = false
+    setPortState('checking')
+    const timer = window.setTimeout(() => {
+      invoke<SitePortStatus>('server_check_site_port', { sessionId, port: value })
+        .then(status => {
+          if (cancelled) return
+          setPortReason(status.reason)
+          setPortState(status.available ? 'available' : 'occupied')
+        })
+        .catch(() => {
+          if (!cancelled) setPortState('error')
+        })
+    }, 400)
+
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [port, sessionId, site.port])
+
   // Load subdirectories when root changes or dialog opens
   useEffect(() => {
     if (!root.trim()) { setSubdirs([]); return }
@@ -171,6 +217,8 @@ export default function EditSite({
       onError('Domain name cannot be empty')
       return
     }
+    if (portState !== 'available') return
+    const selectedPort = Number(port)
     
     // Convert formats
     const domainsStr = domains.trim().split('\n').map(d => d.trim()).filter(Boolean).join(' ')
@@ -183,6 +231,7 @@ export default function EditSite({
         sessionId,
         oldDomain: site.domain,
         newDomains: domainsStr,
+        port: selectedPort,
         newRoot: root.trim(),
         newPhpVersion: phpVersion,
         indexFiles: indexStr,
@@ -219,7 +268,7 @@ export default function EditSite({
           <button className="fb-dialog-btn" onClick={onBack} disabled={saving}>
             {t('common.cancel')}
           </button>
-          <button className="fb-dialog-btn primary" onClick={handleSaveAll} disabled={saving}>
+          <button className="fb-dialog-btn primary" onClick={handleSaveAll} disabled={saving || portState !== 'available'}>
             {saving ? t('common.saving') : t('common.save')}
           </button>
         </div>
@@ -239,6 +288,24 @@ export default function EditSite({
           <div className="edit-field">
             <label>{t('sites.webRoot')}</label>
             <input type="text" className="create-input" value={root} onChange={(e) => setRoot(e.target.value)} />
+          </div>
+
+          <div className="edit-field">
+            <label>{t('sites.accessPort')}</label>
+            <input
+              type="text"
+              inputMode="numeric"
+              className={`create-input site-port-input ${portState}`}
+              value={port}
+              onChange={(e) => setPort(e.target.value.replace(/\D/g, ''))}
+            />
+            <div className={`site-port-status ${portState}`}>
+              {portState === 'checking' && `● ${t('sites.portChecking')}`}
+              {portState === 'available' && `✓ ${t('sites.portAvailable')}`}
+              {portState === 'occupied' && `✕ ${t(`sites.portOccupied.${portReason}`)}`}
+              {portState === 'invalid' && `✕ ${t('sites.portInvalid', { min: SITE_PORT_MIN, max: SITE_PORT_MAX })}`}
+              {portState === 'error' && `! ${t('sites.portCheckFailed')}`}
+            </div>
           </div>
 
           <div className="edit-field">
@@ -449,7 +516,7 @@ export default function EditSite({
         <button className="fb-dialog-btn" onClick={onBack} disabled={saving}>
           {t('common.cancel')}
         </button>
-        <button className="fb-dialog-btn primary" onClick={handleSaveAll} disabled={saving}>
+        <button className="fb-dialog-btn primary" onClick={handleSaveAll} disabled={saving || portState !== 'available'}>
           {saving ? t('common.saving') : t('common.save')}
         </button>
       </div>

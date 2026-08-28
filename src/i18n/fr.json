@@ -671,6 +671,17 @@
     "createNewSite": "Créer un nouveau site",
     "domainName": "Nom de domaine",
     "webRoot": "Racine web",
+    "accessPort": "Port d’accès",
+    "portChecking": "Vérification de la disponibilité du port...",
+    "portAvailable": "Le port est disponible",
+    "portOccupied": {
+      "nginx": "Le port est déjà attribué à un site Nginx",
+      "container": "Le port est utilisé par un conteneur Docker ou Podman",
+      "process": "Le port est utilisé par un processus système"
+    },
+    "portInvalid": "Le port doit être compris entre {{min}} et {{max}}",
+    "portCheckFailed": "Impossible de confirmer la disponibilité du port",
+    "visitSite": "Visiter",
     "phpVersion": "Version PHP",
     "noneStatic": "Aucun (site statique)",
     "enableSsl": "Activer SSL (Let's Encrypt via certbot)",

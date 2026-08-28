@@ -671,6 +671,17 @@
     "createNewSite": "建立新站點",
     "domainName": "網域",
     "webRoot": "網站根目錄",
+    "accessPort": "存取連接埠",
+    "portChecking": "正在檢查連接埠...",
+    "portAvailable": "連接埠可用",
+    "portOccupied": {
+      "nginx": "連接埠已分配給其他 Nginx 網站",
+      "container": "連接埠已被 Docker 或 Podman 容器占用",
+      "process": "連接埠已被系統程序占用"
+    },
+    "portInvalid": "連接埠必須介於 {{min}} 到 {{max}} 之間",
+    "portCheckFailed": "無法確認連接埠是否可用",
+    "visitSite": "瀏覽網站",
     "phpVersion": "PHP 版本",
     "noneStatic": "無（純靜態站點）",
     "enableSsl": "啟用 SSL（透過 certbot 申請 Let's Encrypt）",

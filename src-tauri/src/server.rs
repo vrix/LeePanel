@@ -1087,6 +1087,99 @@ pub struct SiteInfo {
     pub hotlink_response: String,    // Response code or path
     pub hotlink_allow_empty_referer: bool, // Allow empty referer
     pub created_at: i64,
+    pub port: u16,
+    pub access_host: String,
+}
+
+pub const SITE_PORT_MIN: u16 = 10000;
+pub const SITE_PORT_MAX: u16 = 29999;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct SitePortStatus {
+    pub port: u16,
+    pub available: bool,
+    pub reason: String,
+}
+
+fn validate_site_port(port: u16) -> Result<(), String> {
+    if (SITE_PORT_MIN..=SITE_PORT_MAX).contains(&port) {
+        Ok(())
+    } else {
+        Err(format!(
+            "Site port must be between {} and {}",
+            SITE_PORT_MIN, SITE_PORT_MAX
+        ))
+    }
+}
+
+fn parse_occupied_ports(output: &str) -> std::collections::HashSet<u16> {
+    output
+        .split_whitespace()
+        .filter_map(|value| value.parse::<u16>().ok())
+        .filter(|port| (SITE_PORT_MIN..=SITE_PORT_MAX).contains(port))
+        .collect()
+}
+
+const OCCUPIED_SITE_PORTS_COMMAND: &str = r#"
+{
+  for dir in /etc/nginx/sites-enabled /etc/nginx/sites-available /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost; do
+    [ -d "$dir" ] || continue
+    grep -RhsE '^[[:space:]]*listen[[:space:]]+' "$dir" 2>/dev/null |
+      awk '{ value=$2; gsub(";", "", value); sub(/^.*:/, "", value); if (value ~ /^[0-9]+$/) print value }'
+  done
+  if command -v ss >/dev/null 2>&1; then
+    ss -H -ltn 2>/dev/null | awk '{ value=$4; sub(/^.*:/, "", value); if (value ~ /^[0-9]+$/) print value }'
+  elif command -v netstat >/dev/null 2>&1; then
+    netstat -ltn 2>/dev/null | awk 'NR > 2 { value=$4; sub(/^.*:/, "", value); if (value ~ /^[0-9]+$/) print value }'
+  fi
+  for runtime in docker podman; do
+    command -v "$runtime" >/dev/null 2>&1 || continue
+    "$runtime" ps --format '{{.Ports}}' 2>/dev/null | grep -oE ':[0-9]+->' | tr -cd '0-9\n'
+  done
+} | sort -nu
+"#;
+
+pub async fn recommend_site_port(session: &SshSession) -> Result<u16, String> {
+    let (stdout, _, _) = crate::ssh::session_exec_with_output(
+        session,
+        OCCUPIED_SITE_PORTS_COMMAND,
+        10,
+    )
+    .await?;
+    let occupied = parse_occupied_ports(&stdout);
+    (SITE_PORT_MIN..=SITE_PORT_MAX)
+        .find(|port| !occupied.contains(port))
+        .ok_or_else(|| "No available site ports remain in the configured range".to_string())
+}
+
+pub async fn check_site_port(
+    session: &SshSession,
+    port: u16,
+) -> Result<SitePortStatus, String> {
+    validate_site_port(port)?;
+    let command = format!(
+        r#"
+if grep -RqsE '^[[:space:]]*listen[[:space:]]+([^;[:space:]]*:)?{port}([[:space:]]|;)' /etc/nginx/sites-enabled /etc/nginx/sites-available /etc/nginx/conf.d /www/server/panel/vhost/nginx /www/server/nginx/conf/vhost 2>/dev/null; then
+  echo nginx
+elif (command -v docker >/dev/null 2>&1 && docker ps --format '{{{{.Ports}}}}' 2>/dev/null | grep -Eq '(^|[^0-9]){port}->') || (command -v podman >/dev/null 2>&1 && podman ps --format '{{{{.Ports}}}}' 2>/dev/null | grep -Eq '(^|[^0-9]){port}->'); then
+  echo container
+elif command -v ss >/dev/null 2>&1 && ss -H -ltn 2>/dev/null | awk -v port='{port}' '{{ value=$4; sub(/^.*:/, "", value); if (value == port) found=1 }} END {{ exit !found }}'; then
+  echo process
+elif command -v netstat >/dev/null 2>&1 && netstat -ltn 2>/dev/null | awk -v port='{port}' 'NR > 2 {{ value=$4; sub(/^.*:/, "", value); if (value == port) found=1 }} END {{ exit !found }}'; then
+  echo process
+else
+  echo available
+fi
+"#,
+        port = port,
+    );
+    let (stdout, _, _) = crate::ssh::session_exec_with_output(session, &command, 10).await?;
+    let reason = stdout.lines().last().unwrap_or("process").trim().to_string();
+    Ok(SitePortStatus {
+        port,
+        available: reason == "available",
+        reason,
+    })
 }
 
 /// List installed PHP-FPM versions on the server
@@ -1333,6 +1426,29 @@ fi
     sites.retain(|s| seen_domains.insert(s.domain.clone()));
 
     Ok(sites)
+}
+
+fn parse_site_port(content: &str) -> u16 {
+    if let Some(port) = content
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("# __SITE_PORT:"))
+        .and_then(|value| value.trim().parse::<u16>().ok())
+    {
+        return port;
+    }
+
+    content
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("listen "))
+        .filter_map(|value| {
+            let address = value.split_whitespace().next()?.trim_end_matches(';');
+            address
+                .rsplit(':')
+                .next()
+                .and_then(|port| port.parse::<u16>().ok())
+        })
+        .find(|port| *port != 443)
+        .unwrap_or(80)
 }
 
 /// Parse a single nginx vhost config to extract site info
@@ -1591,6 +1707,8 @@ fn parse_site_config(path: &str, content: &str) -> Option<SiteInfo> {
         hotlink_response,
         hotlink_allow_empty_referer,
         created_at: 0, // set by caller from site_metadata DB
+        port: parse_site_port(content),
+        access_host: String::new(),
     })
 }
 
@@ -1600,6 +1718,7 @@ pub async fn create_site(
     _cache: &SshCache,
     session_id: &str,
     domain: &str,
+    port: u16,
     root: &str,
     php_version: &str,
     running_dir: &str,
@@ -1611,6 +1730,11 @@ pub async fn create_site(
     db_pass: &str,
     app_handle: &AppHandle,
 ) -> Result<(String, String), String> {
+    let port_status = check_site_port(session, port).await?;
+    if !port_status.available {
+        return Err(format!("Site port {} is already in use ({})", port, port_status.reason));
+    }
+
     // Check if nginx is installed (comprehensive check for standard + BT Panel installations)
     let emit = |line: &str| {
         let _ = app_handle.emit("site-create-progress", serde_json::json!({
@@ -1781,8 +1905,8 @@ echo "HAS_FCGI_SNIPPET=$([ -f /etc/nginx/snippets/fastcgi-php.conf ] && echo '1'
 
     let nginx_conf = format!(
         r#"server {{
-    listen 80;
-    listen [::]:80;
+    listen {port};
+    listen [::]:{port};
     server_name {domain};
     root {root};
     index index.php index.html index.htm;
@@ -1798,9 +1922,11 @@ echo "HAS_FCGI_SNIPPET=$([ -f /etc/nginx/snippets/fastcgi-php.conf ] && echo '1'
     access_log /var/log/nginx/{domain}.access.log;
     error_log /var/log/nginx/{domain}.error.log;
 # __RUNNING_DIR:{running_dir}
+# __SITE_PORT:{port}
 }}
 "#,
         domain = safe_domain,
+        port = port,
         root = effective_root,
         fastcgi = fastcgi_block,
         running_dir = running_dir.trim(),
@@ -2217,6 +2343,34 @@ $domain = $_SERVER['HTTP_HOST'] ?? 'your site';
     Ok((config_path, format!("Site {} created successfully at {}{}", domain, root, db_warning)))
 }
 
+#[cfg(test)]
+mod site_port_tests {
+    use super::{parse_occupied_ports, parse_site_port, validate_site_port, SITE_PORT_MAX, SITE_PORT_MIN};
+
+    #[test]
+    fn parses_managed_and_legacy_site_ports() {
+        assert_eq!(parse_site_port("listen 10023;\n# __SITE_PORT:10023\n"), 10023);
+        assert_eq!(parse_site_port("listen [::]:10024;\nserver_name example.com;\n"), 10024);
+        assert_eq!(parse_site_port("listen 80;\nlisten 443 ssl;\n"), 80);
+    }
+
+    #[test]
+    fn filters_occupied_ports_to_the_site_range() {
+        let ports = parse_occupied_ports("22\n9999\n10000\n10042\n30000\n65535\n");
+        assert_eq!(ports.len(), 2);
+        assert!(ports.contains(&10000));
+        assert!(ports.contains(&10042));
+    }
+
+    #[test]
+    fn validates_the_configured_site_port_range() {
+        assert!(validate_site_port(SITE_PORT_MIN).is_ok());
+        assert!(validate_site_port(SITE_PORT_MAX).is_ok());
+        assert!(validate_site_port(SITE_PORT_MIN - 1).is_err());
+        assert!(validate_site_port(SITE_PORT_MAX + 1).is_err());
+    }
+}
+
 /// Toggle site enable/disable
 pub async fn toggle_site(
     session: &SshSession,
@@ -2399,6 +2553,7 @@ pub async fn update_site_full(
     session_id: &str,
     old_domain: &str,
     new_domains: &str,           // space-separated
+    port: u16,
     new_root: &str,
     new_php_version: &str,
     index_files: &str,           // space-separated
@@ -2423,6 +2578,14 @@ pub async fn update_site_full(
     let (old_conf, _, _) = crate::ssh::session_exec_with_output(session, &format!("cat '{}' 2>/dev/null", config_path.replace('\'', "'\\''")), 5)
         .await?;
     let has_ssl = old_conf.contains("ssl_certificate") || old_conf.contains("listen 443");
+    let current_port = parse_site_port(&old_conf);
+    if port != current_port {
+        let port_status = check_site_port(session, port).await?;
+        if !port_status.available {
+            return Err(format!("Site port {} is already in use ({})", port, port_status.reason));
+        }
+    }
+    let site_port = port;
     
     // Step 2: Build complete nginx config in memory
     let safe_domains: Vec<String> = new_domains.split_whitespace().map(|d| d.replace('\'', "'\\''")).collect();
@@ -2519,8 +2682,8 @@ echo "PHP_SOCK=$SOCK"
     // Build base config
     let mut nginx_conf = format!(
         r#"server {{
-    listen 80;
-    listen [::]:80;
+    listen {site_port};
+    listen [::]:{site_port};
     server_name {server_name};
     root {root};
     index {index_directive};
@@ -2533,12 +2696,14 @@ echo "PHP_SOCK=$SOCK"
     access_log /var/log/nginx/{domain}.access.log;
     error_log /var/log/nginx/{domain}.error.log;
 # __RUNNING_DIR:{running_dir}
+# __SITE_PORT:{site_port}
 "#,
         server_name = server_name,
         root = effective_root,
         index_directive = index_directive,
         domain = safe_domains.first().map(|s| s.as_str()).unwrap_or(primary_domain),
         running_dir = running_dir.trim(),
+        site_port = site_port,
         location_root = if proxy_enabled && proxy_path.trim() == "/" {
             // When reverse proxy covers root path, skip default location / block to avoid duplicate
             String::new()
@@ -2745,6 +2910,14 @@ pub async fn update_site(
     running_dir: &str,
     open_basedir: bool,
 ) -> Result<String, String> {
+    let (old_conf, _, _) = crate::ssh::session_exec_with_output(
+        session,
+        &format!("cat '{}' 2>/dev/null", config_path.replace('\'', "'\\''")),
+        5,
+    )
+    .await?;
+    let site_port = parse_site_port(&old_conf);
+
     // new_domains is space-separated list; first is primary
     let primary_domain = new_domains.split_whitespace().next().unwrap_or(old_domain);
     let safe_domains: Vec<String> = new_domains.split_whitespace().map(|d| d.replace('\'', "'\\''")).collect();
@@ -2845,8 +3018,8 @@ echo "PHP_SOCK=$SOCK"
 
     let mut nginx_conf = format!(
         r#"server {{
-    listen 80;
-    listen [::]:80;
+    listen {site_port};
+    listen [::]:{site_port};
     server_name {server_name};
     root {root};
     index {index_directive};
@@ -2863,12 +3036,14 @@ echo "PHP_SOCK=$SOCK"
     access_log /var/log/nginx/{domain}.access.log;
     error_log /var/log/nginx/{domain}.error.log;
 # __RUNNING_DIR:{running_dir}
+# __SITE_PORT:{site_port}
 "#,
         server_name = server_name,
         root = effective_root,
         index_directive = index_directive,
         domain = safe_domains.first().map(|s| s.as_str()).unwrap_or(primary_domain),
         running_dir = running_dir.trim(),
+        site_port = site_port,
         try_files = try_files,
         php_location = php_location,
         rewrite_section = if rewrite_rules.trim().is_empty() {

@@ -4771,6 +4771,39 @@ body.dragging-files * {
   border-color: var(--accent);
 }
 
+.site-port-input.checking {
+  border-color: #d29922;
+}
+
+.site-port-input.available {
+  border-color: var(--green-strong);
+}
+
+.site-port-input.occupied,
+.site-port-input.invalid {
+  border-color: var(--red);
+}
+
+.site-port-status {
+  min-height: 18px;
+  margin-top: 5px;
+  font-size: 12px;
+}
+
+.site-port-status.checking,
+.site-port-status.error {
+  color: #d29922;
+}
+
+.site-port-status.available {
+  color: var(--green-strong);
+}
+
+.site-port-status.occupied,
+.site-port-status.invalid {
+  color: var(--red);
+}
+
 .create-select {
   width: 100%;
   padding: 8px 12px;

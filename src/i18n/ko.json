@@ -671,6 +671,17 @@
     "createNewSite": "새 사이트 생성",
     "domainName": "도메인 이름",
     "webRoot": "웹 루트",
+    "accessPort": "접속 포트",
+    "portChecking": "포트 사용 여부 확인 중...",
+    "portAvailable": "사용 가능한 포트입니다",
+    "portOccupied": {
+      "nginx": "다른 Nginx 사이트에 이미 할당된 포트입니다",
+      "container": "Docker 또는 Podman 컨테이너가 사용 중인 포트입니다",
+      "process": "시스템 프로세스가 사용 중인 포트입니다"
+    },
+    "portInvalid": "포트는 {{min}}에서 {{max}} 사이여야 합니다",
+    "portCheckFailed": "포트 사용 가능 여부를 확인할 수 없습니다",
+    "visitSite": "사이트 열기",
     "phpVersion": "PHP 버전",
     "noneStatic": "없음 (정적 사이트)",
     "enableSsl": "SSL 활성화 (certbot을 통한 Let's Encrypt)",

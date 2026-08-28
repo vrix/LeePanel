@@ -18,6 +18,18 @@ pub async fn server_list_sites(
     let host = mgr.get_host(session_id).unwrap_or_default();
     drop(mgr);
     let mut sites = server::list_sites(&session, &cache, session_id).await?;
+    let access_host = if host.parse::<std::net::IpAddr>().is_ok() {
+        host.clone()
+    } else {
+        let (stdout, _, _) = ssh::session_exec_with_output(
+            &session,
+            "IP=$(ip -4 route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \\([^ ]*\\).*/\\1/p' | head -1); [ -n \"$IP\" ] || IP=$(hostname -I 2>/dev/null | awk '{print $1}'); printf '%s' \"$IP\"",
+            5,
+        )
+        .await?;
+        let detected = stdout.trim();
+        if detected.is_empty() { host.clone() } else { detected.to_string() }
+    };
     // ponytail: fix up creation times from DB after SSH call (db is not Send)
     let conn = db.lock().map_err(|e| e.to_string())?;
     let now_ms = std::time::SystemTime::now()
@@ -25,6 +37,7 @@ pub async fn server_list_sites(
         .unwrap_or_default()
         .as_millis() as i64;
     for site in &mut sites {
+        site.access_host = access_host.clone();
         if let Ok(created_at) = db::SiteMetadataManager::save_or_get_created_at(
             &conn, &host, &site.domain, now_ms,
         ) {
@@ -36,11 +49,35 @@ pub async fn server_list_sites(
 }
 
 #[tauri::command]
+pub async fn server_recommend_site_port(
+    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    session_id: &str,
+) -> Result<u16, String> {
+    let mgr = ssh_mgr.lock().await;
+    let session = mgr.get_session(session_id)?;
+    drop(mgr);
+    server::recommend_site_port(&session).await
+}
+
+#[tauri::command]
+pub async fn server_check_site_port(
+    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    session_id: &str,
+    port: u16,
+) -> Result<server::SitePortStatus, String> {
+    let mgr = ssh_mgr.lock().await;
+    let session = mgr.get_session(session_id)?;
+    drop(mgr);
+    server::check_site_port(&session, port).await
+}
+
+#[tauri::command]
 pub async fn server_create_site(
     ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
     app: tauri::AppHandle,
     session_id: &str,
     domain: &str,
+    port: u16,
     root: &str,
     php_version: &str,
     running_dir: &str,
@@ -55,7 +92,7 @@ pub async fn server_create_site(
     let session = mgr.get_session(session_id)?;
     let cache = mgr.cache.clone();
     drop(mgr);
-    let (_config_path, msg) = server::create_site(&session, &cache, session_id, domain, root, php_version, running_dir, open_basedir, use_ssl, create_db, db_name, db_user, db_pass, &app).await?;
+    let (_config_path, msg) = server::create_site(&session, &cache, session_id, domain, port, root, php_version, running_dir, open_basedir, use_ssl, create_db, db_name, db_user, db_pass, &app).await?;
     Ok(msg)
 }
 
@@ -118,6 +155,7 @@ pub async fn server_update_site_full(
     session_id: &str,
     old_domain: &str,
     new_domains: &str,
+    port: u16,
     new_root: &str,
     new_php_version: &str,
     index_files: &str,
@@ -141,7 +179,7 @@ pub async fn server_update_site_full(
     let cache = mgr.cache.clone();
     drop(mgr);
     let msg = server::update_site_full(
-        &session, &cache, session_id, old_domain, new_domains, new_root,
+        &session, &cache, session_id, old_domain, new_domains, port, new_root,
         new_php_version, index_files, rewrite_rules, config_path,
         running_dir, open_basedir, hotlink_enabled, hotlink_extensions,
         hotlink_allowed_domains, hotlink_response, hotlink_allow_empty_referer,

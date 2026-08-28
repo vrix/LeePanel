@@ -671,6 +671,17 @@
     "createNewSite": "Создать новый сайт",
     "domainName": "Имя домена",
     "webRoot": "Корень сайта",
+    "accessPort": "Порт доступа",
+    "portChecking": "Проверка доступности порта...",
+    "portAvailable": "Порт доступен",
+    "portOccupied": {
+      "nginx": "Порт уже назначен другому сайту Nginx",
+      "container": "Порт занят контейнером Docker или Podman",
+      "process": "Порт занят системным процессом"
+    },
+    "portInvalid": "Порт должен быть в диапазоне от {{min}} до {{max}}",
+    "portCheckFailed": "Не удалось проверить доступность порта",
+    "visitSite": "Открыть сайт",
     "phpVersion": "Версия PHP",
     "noneStatic": "Нет (статический сайт)",
     "enableSsl": "Включить SSL (Let's Encrypt через certbot)",

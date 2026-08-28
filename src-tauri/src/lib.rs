@@ -94,6 +94,7 @@ pub fn run() {
             commands::server::server_check_lnmp, commands::server::server_install_lnmp,
             // Sites
             commands::server_ops::server_list_sites, commands::server_ops::server_create_site,
+            commands::server_ops::server_recommend_site_port, commands::server_ops::server_check_site_port,
             commands::server_ops::server_toggle_site,
             commands::server_ops::server_delete_site, commands::server_ops::server_update_site, commands::server_ops::server_update_site_full,
             commands::server_ops::server_save_site_config, commands::server_ops::server_set_hotlink_protection, commands::server_ops::server_set_reverse_proxy,
