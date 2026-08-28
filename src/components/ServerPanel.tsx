@@ -77,7 +77,7 @@ const NAV_ITEMS: { key: PanelSection; labelKey: string; icon: string }[] = [
   { key: 'port', labelKey: 'nav.port', icon: '🔌' },
   { key: 'tunnel', labelKey: 'nav.tunnel', icon: '🔗' },
   { key: 'bbr', labelKey: 'nav.bbr', icon: '🚀' },
-  { key: 'mcp', labelKey: 'MCP / AI', icon: '🤖' },
+  { key: 'mcp', labelKey: 'nav.mcp', icon: '🤖' },
   { key: 'update', labelKey: 'nav.update', icon: '🔄' },
   { key: 'settings', labelKey: 'nav.settings', icon: '⚙' },
   { key: 'discussions', labelKey: 'nav.discussions', icon: '💬' },
