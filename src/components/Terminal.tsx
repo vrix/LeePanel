@@ -11,13 +11,16 @@ import { shouldCopyTerminalSelection } from './terminalKeyboard'
 
 interface TerminalProps {
   sessionId: string | null
+  terminalId: string
   isActive?: boolean
   theme?: string
+  onStatusChange?: (status: 'creating' | 'running' | 'exited' | 'error', message?: string) => void
 }
 
 export interface TerminalHandle {
   sendCommand: (cmd: string) => void
   clear: () => void
+  restart: () => void
 }
 
 // GitHub Dark palette (matches the app's default theme)
@@ -68,19 +71,25 @@ const XTERM_LIGHT_THEME = {
   brightWhite: '#ffffff',
 }
 
-export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ sessionId, isActive, theme = 'dark' }, ref) {
+export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ sessionId, terminalId, isActive, theme = 'dark', onStatusChange }, ref) {
   const containerRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<XTerminal | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
   const sidRef = useRef(sessionId)
+  const activeRef = useRef(Boolean(isActive))
 
   useEffect(() => {
     sidRef.current = sessionId
   }, [sessionId])
 
+  useEffect(() => {
+    activeRef.current = Boolean(isActive)
+  }, [isActive])
+
   // Initialize terminal
   useEffect(() => {
     if (!containerRef.current) return
+    let disposed = false
 
     const term = new XTerminal({
       cursorBlink: true,
@@ -116,19 +125,12 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
       return true
     })
 
-    // ponytail: sync remote PTY size with xterm.js after every fit
-    const syncSize = () => {
-      const sid = sidRef.current
-      if (sid) {
-        invoke('ssh_resize', { sessionId: sid, cols: term.cols, rows: term.rows })
-      }
-    }
-    setTimeout(() => { fitAddon.fit(); syncSize() }, 100)
+    setTimeout(() => fitAddon.fit(), 100)
 
     term.onData((data) => {
       const sid = sidRef.current
       if (sid) {
-        invoke('ssh_input', { sessionId: sid, data })
+        invoke('ssh_terminal_input', { sessionId: sid, terminalId, data })
       }
     })
 
@@ -139,21 +141,57 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
     // (done in separate useEffect below)
 
     // Listen for SSH output
-    const unlisten = listen<{ sessionId: string; data: string }>('ssh-output', (event) => {
+    const unlisten = listen<{ sessionId: string; terminalId: string; data: string }>('ssh-terminal-output', (event) => {
       const sid = sidRef.current
-      if (sid && event.payload.sessionId === sid) {
+      if (sid && event.payload.sessionId === sid && event.payload.terminalId === terminalId) {
         term.write(event.payload.data)
       }
     })
 
+    const unlistenOpened = listen<{ sessionId: string; terminalId: string }>('ssh-terminal-opened', (event) => {
+      const sid = sidRef.current
+      if (sid && event.payload.sessionId === sid && event.payload.terminalId === terminalId) {
+        onStatusChange?.('running')
+      }
+    })
+
+    const unlistenClosed = listen<{ sessionId: string; terminalId: string }>('ssh-terminal-closed', (event) => {
+      const sid = sidRef.current
+      if (!disposed && sid && event.payload.sessionId === sid && event.payload.terminalId === terminalId) {
+        term.write('\r\n\x1b[90m[Terminal exited]\x1b[0m\r\n')
+        onStatusChange?.('exited')
+      }
+    })
+
+    Promise.all([unlisten, unlistenOpened, unlistenClosed]).then(() => {
+      const sid = sidRef.current
+      if (disposed || !sid) return
+      fitAddon.fit()
+      onStatusChange?.('creating')
+      invoke('ssh_terminal_create', {
+        sessionId: sid,
+        terminalId,
+        cols: Math.max(term.cols, 80),
+        rows: Math.max(term.rows, 24),
+      }).then(() => {
+        if (!disposed) onStatusChange?.('running')
+      }).catch((error) => {
+        if (disposed) return
+        const message = String(error)
+        term.write(`\r\n\x1b[31m${message}\x1b[0m\r\n`)
+        onStatusChange?.('error', message)
+      })
+    })
+
     // Handle resize
     const handleResize = () => {
-      if (fitRef.current) {
+      if (activeRef.current && fitRef.current) {
         fitRef.current.fit()
         const sid = sidRef.current
         if (sid) {
-          invoke('ssh_resize', {
+          invoke('ssh_terminal_resize', {
             sessionId: sid,
+            terminalId,
             cols: term.cols,
             rows: term.rows,
           })
@@ -162,18 +200,14 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
     }
     window.addEventListener('resize', handleResize)
 
-    // Listen for connection closed
-    const unlistenClosed = listen<string>('ssh-closed', (event) => {
-      const sid = sidRef.current
-      if (sid && event.payload === sid) {
-        term.clear()
-      }
-    })
-
     return () => {
+      disposed = true
       unlisten.then((fn) => fn())
+      unlistenOpened.then((fn) => fn())
       unlistenClosed.then((fn) => fn())
       window.removeEventListener('resize', handleResize)
+      const sid = sidRef.current
+      if (sid) invoke('ssh_terminal_close', { sessionId: sid, terminalId }).catch(() => {})
       term.dispose()
       termRef.current = null
       fitRef.current = null
@@ -184,11 +218,27 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
     sendCommand: (cmd: string) => {
       const sid = sidRef.current
       if (sid && termRef.current) {
-        invoke('ssh_input', { sessionId: sid, data: cmd + '\r' })
+        invoke('ssh_terminal_input', { sessionId: sid, terminalId, data: cmd + '\r' })
       }
     },
     clear: () => {
       termRef.current?.clear()
+    },
+    restart: () => {
+      const sid = sidRef.current
+      const term = termRef.current
+      if (!sid || !term) return
+      onStatusChange?.('creating')
+      invoke('ssh_terminal_create', {
+        sessionId: sid,
+        terminalId,
+        cols: Math.max(term.cols, 80),
+        rows: Math.max(term.rows, 24),
+      }).then(() => onStatusChange?.('running')).catch(error => {
+        const message = String(error)
+        term.write(`\r\n\x1b[31m${message}\x1b[0m\r\n`)
+        onStatusChange?.('error', message)
+      })
     },
   }))
 
@@ -205,7 +255,7 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
       setTimeout(() => {
         fitRef.current?.fit()
         if (sessionId) {
-          invoke('ssh_resize', { sessionId, cols: termRef.current!.cols, rows: termRef.current!.rows })
+          invoke('ssh_terminal_resize', { sessionId, terminalId, cols: termRef.current!.cols, rows: termRef.current!.rows })
         }
       }, 100)
     }
@@ -218,7 +268,7 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
         fitRef.current?.fit()
         const sid = sidRef.current
         if (sid) {
-          invoke('ssh_resize', { sessionId: sid, cols: termRef.current!.cols, rows: termRef.current!.rows })
+          invoke('ssh_terminal_resize', { sessionId: sid, terminalId, cols: termRef.current!.cols, rows: termRef.current!.rows })
         }
       }, 50)
     }

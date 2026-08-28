@@ -105,14 +105,14 @@ body {
 /* ===== Sidebar Toggle Button ===== */
 .sidebar-toggle-btn {
   position: absolute;
-  left: -12px;
+  left: 0;
   top: 50%;
   transform: translateY(-50%);
   width: 24px;
   height: 80px;
   background: var(--accent);
   border: 1px solid var(--accent);
-  border-radius: 12px 0 0 12px;
+  border-radius: 0 12px 12px 0;
   color: #ffffff;
   font-size: 12px;
   font-weight: 600;
@@ -134,7 +134,7 @@ body {
 }
 
 .sidebar-toggle-btn.visible {
-  left: -12px;
+  left: 0;
 }
 
 .sidebar-toggle-btn.hidden {
@@ -3211,6 +3211,150 @@ body.dragging-files * {
   display: flex;
   flex-direction: column;
   min-height: 0;
+}
+
+/* ===== Per-server terminal tabs ===== */
+.terminal-tabs-layout {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.terminal-tabs-bar {
+  display: flex;
+  align-items: stretch;
+  height: 36px;
+  min-height: 36px;
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border);
+}
+
+.terminal-tabs-scroll {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+}
+
+.terminal-tabs-scroll::-webkit-scrollbar { height: 3px; }
+
+.terminal-tab {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 118px;
+  max-width: 190px;
+  padding: 0 10px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-right: 1px solid var(--border);
+  border-bottom: 2px solid transparent;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.terminal-tab:hover {
+  color: var(--text);
+  background: var(--bg-subtle);
+}
+
+.terminal-tab.active {
+  color: var(--text-strong);
+  background: var(--bg);
+  border-bottom-color: var(--accent);
+}
+
+.terminal-tab-status {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.terminal-tab-status.running { background: var(--green); }
+.terminal-tab-status.creating { background: var(--yellow); }
+.terminal-tab-status.exited,
+.terminal-tab-status.error { background: var(--red); }
+
+.terminal-tab-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
+}
+
+.terminal-tab-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: 4px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.terminal-tab-restart {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 18px;
+  border-radius: 4px;
+  color: var(--accent);
+  font-size: 14px;
+}
+
+.terminal-tab-restart:hover { background: var(--bg-subtle); }
+
+.terminal-tab-close:hover {
+  color: var(--text-strong);
+  background: var(--red-soft);
+}
+
+.terminal-tab-add {
+  width: 38px;
+  min-width: 38px;
+  color: var(--text-muted);
+  background: transparent;
+  border: 0;
+  border-left: 1px solid var(--border);
+  font-size: 20px;
+  cursor: pointer;
+}
+
+.terminal-tab-add:hover:not(:disabled) {
+  color: var(--accent);
+  background: var(--bg-subtle);
+}
+
+.terminal-tab-add:disabled {
+  color: var(--text-faint);
+  cursor: not-allowed;
+}
+
+.terminal-tabs-content {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.terminal-tab-panel {
+  width: 100%;
+  height: 100%;
 }
 
 /* ===== Placeholder ===== */

@@ -51,7 +51,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             // SSH
-            commands::ssh::ssh_connect, commands::ssh::ssh_input, commands::ssh::ssh_resize, commands::ssh::ssh_disconnect,
+            commands::ssh::ssh_connect, commands::ssh::ssh_terminal_create, commands::ssh::ssh_terminal_input,
+            commands::ssh::ssh_terminal_resize, commands::ssh::ssh_terminal_close, commands::ssh::ssh_disconnect,
             commands::ssh::ssh_get_cwd, commands::ssh::ssh_list_dir, commands::ssh::ssh_stat_file, commands::ssh::ssh_read_file, commands::ssh::ssh_write_file,
             commands::ssh::ssh_delete_file, commands::ssh::ssh_delete_files_batch, commands::ssh::ssh_create_dir, commands::ssh::ssh_rename_file, commands::ssh::ssh_rename_files_batch,
             commands::ssh::ssh_copy_file, commands::ssh::ssh_copy_files_batch, commands::ssh::ssh_copy_dir, commands::ssh::ssh_set_permissions, commands::ssh::ssh_set_permissions_batch,

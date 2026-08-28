@@ -78,6 +78,9 @@ pub struct SshHandler {
     /// Remote-forward registrations: server listen port -> tunnel receiver.
     /// The server names the port in server_channel_open_forwarded_tcpip.
     pub forwarded_reg: Arc<std::sync::Mutex<HashMap<u32, mpsc::UnboundedSender<ForwardedTcpip>>>>,
+    pub app_handle: AppHandle,
+    pub session_id: String,
+    pub closing: Arc<AtomicBool>,
 }
 
 #[async_trait]
@@ -107,6 +110,24 @@ impl Handler for SshHandler {
         }
         Ok(())
     }
+
+    async fn disconnected(
+        &mut self,
+        reason: client::DisconnectReason<Self::Error>,
+    ) -> Result<(), Self::Error> {
+        self.closing.store(true, Ordering::SeqCst);
+        let _ = self.app_handle.emit("ssh-disconnected", serde_json::json!({
+            "sessionId": self.session_id,
+            "reason": format!("{:?}", reason),
+        }));
+        if let Some(tm) = self.app_handle.try_state::<Arc<tokio::sync::Mutex<TunnelManager>>>() {
+            tm.lock().await.close_session_tunnels(&self.session_id).await;
+        }
+        match reason {
+            client::DisconnectReason::ReceivedDisconnect(_) => Ok(()),
+            client::DisconnectReason::Error(error) => Err(error),
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -124,12 +145,21 @@ struct ChannelOpen {
     reply: tokio::sync::oneshot::Sender<russh::Channel<client::Msg>>,
 }
 
+const MAX_TERMINALS_PER_SESSION: usize = 8;
+
+#[derive(Clone)]
+pub struct TerminalChannel {
+    input_tx: mpsc::Sender<Vec<u8>>,
+    resize_tx: mpsc::Sender<(u32, u32)>,
+    close_tx: mpsc::Sender<()>,
+}
+
 #[derive(Clone)]
 pub struct SshSession {
     pub handle: Arc<Mutex<client::Handle<SshHandler>>>,
-    pub input_tx: mpsc::Sender<Vec<u8>>,
-    pub resize_tx: mpsc::Sender<(u32, u32)>,
-    pub channel_open_tx: mpsc::Sender<ChannelOpen>,
+    channel_open_tx: mpsc::Sender<ChannelOpen>,
+    terminals: Arc<std::sync::RwLock<HashMap<String, TerminalChannel>>>,
+    closing: Arc<AtomicBool>,
     pub connect_info: ConnectInfo,
     pub sftp_cache: Arc<tokio::sync::Mutex<Option<(Arc<russh_sftp::client::SftpSession>, tokio::time::Instant)>>>,
     pub forwarded_reg: Arc<std::sync::Mutex<HashMap<u32, mpsc::UnboundedSender<ForwardedTcpip>>>>,
@@ -217,8 +247,12 @@ impl SshManager {
         cols: u32,
         rows: u32,
     ) -> Result<SshSession, String> {
+        let closing = Arc::new(AtomicBool::new(false));
         let handler = SshHandler {
             forwarded_reg: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            app_handle: app_handle.clone(),
+            session_id: session_id.clone(),
+            closing: closing.clone(),
         };
         let forwarded_reg = handler.forwarded_reg.clone();
         let mut ssh_config = client::Config::default();
@@ -255,81 +289,17 @@ impl SshManager {
             return Err("No authentication method provided".to_string());
         }
 
-        let mut channel = sh
-            .channel_open_session()
-            .await
-            .map_err(|e| format!("Failed to open session: {}", e))?;
-        channel
-            .request_pty(true, "xterm-256color", cols, rows, 0, 0, &[])
-            .await
-            .map_err(|e| format!("PTY request failed: {}", e))?;
-        channel
-            .request_shell(true)
-            .await
-            .map_err(|e| format!("Shell request failed: {}", e))?;
-
-        let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(256);
-        let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(32);
-        let (channel_open_tx, handle_rx) = mpsc::channel::<ChannelOpen>(8);
+        let (channel_open_tx, mut handle_rx) = mpsc::channel::<ChannelOpen>(8);
 
         let handle = Arc::new(Mutex::new(sh));
         let handle_for_task = handle.clone();
 
-        let sid = session_id.clone();
-        let ah = app_handle.clone();
-
-        // Background task: owns shell channel + handles channel open requests
+        // Keep channel creation independent from any interactive shell lifetime.
         tokio::spawn(async move {
-            let mut handle_rx: Option<mpsc::Receiver<ChannelOpen>> = Some(handle_rx);
-
-            loop {
-                tokio::select! {
-                    msg = channel.wait() => {
-                        match msg {
-                            Some(ChannelMsg::Data { data }) => {
-                                let text = String::from_utf8_lossy(&data).to_string();
-                                let _ = ah.emit(
-                                    "ssh-output",
-                                    serde_json::json!({ "sessionId": sid, "data": text }),
-                                );
-                            }
-                            Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => {
-                                let _ = ah.emit("ssh-disconnected", serde_json::json!({
-                                    "sessionId": sid,
-                                    "reason": "Connection lost",
-                                }));
-                                // Close all tunnels for this session
-                                if let Some(tm) = ah.try_state::<Arc<tokio::sync::Mutex<TunnelManager>>>() {
-                                    tm.lock().await.close_session_tunnels(&sid).await;
-                                }
-                                break;
-                            }
-                            _ => {}
-                        }
-                    }
-                    Some(data) = input_rx.recv() => {
-                        if channel.data(&mut Cursor::new(&data)).await.is_err() {
-                            let _ = ah.emit("ssh-disconnected", serde_json::json!({
-                                "sessionId": sid,
-                                "reason": "Send failed",
-                            }));
-                            if let Some(tm) = ah.try_state::<Arc<tokio::sync::Mutex<TunnelManager>>>() {
-                                tm.lock().await.close_session_tunnels(&sid).await;
-                            }
-                            break;
-                        }
-                    }
-                    Some((cols, rows)) = resize_rx.recv() => {
-                        let _ = channel.window_change(cols, rows, 0, 0).await;
-                    }
-                    Some(req) = async {
-                        handle_rx.as_mut()?.recv().await
-                    } => {
-                        let h = handle_for_task.lock().await;
-                        if let Ok(ch) = h.channel_open_session().await {
-                            let _ = req.reply.send(ch);
-                        }
-                    }
+            while let Some(req) = handle_rx.recv().await {
+                let handle = handle_for_task.lock().await;
+                if let Ok(channel) = handle.channel_open_session().await {
+                    let _ = req.reply.send(channel);
                 }
             }
         });
@@ -346,32 +316,14 @@ impl SshManager {
 
         let session = SshSession {
             handle,
-            input_tx,
-            resize_tx,
             channel_open_tx,
+            terminals: Arc::new(std::sync::RwLock::new(HashMap::new())),
+            closing,
             connect_info,
             sftp_cache: Arc::new(tokio::sync::Mutex::new(None)),
             forwarded_reg,
         };
         Ok(session)
-    }
-
-    pub async fn input(&self, session_id: &str, data: &[u8]) -> Result<(), String> {
-        let session = self.get_session(session_id)?;
-        session
-            .input_tx
-            .send(data.to_vec())
-            .await
-            .map_err(|_| "Failed to send input".to_string())
-    }
-
-    pub async fn resize(&self, session_id: &str, cols: u32, rows: u32) -> Result<(), String> {
-        let session = self.get_session(session_id)?;
-        session
-            .resize_tx
-            .send((cols, rows))
-            .await
-            .map_err(|_| "Failed to send resize".to_string())
     }
 
     pub async fn get_cwd(&self, session_id: &str) -> Result<String, String> {
@@ -1206,6 +1158,7 @@ impl SshManager {
     pub async fn disconnect(&self, session_id: &str) -> Result<(), String> {
         let session = self.sessions.write().unwrap().remove(session_id);
         if let Some(session) = session {
+            session.closing.store(true, Ordering::SeqCst);
             // Use timeout to avoid hanging on dead connections
             let h = session.handle.clone();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
@@ -1221,25 +1174,175 @@ impl SshManager {
     }
 
     pub async fn reconnect(&self, session_id: &str, app_handle: AppHandle) -> Result<(), String> {
-        let info = self.get_connect_info(session_id).ok_or("Session not found")?;
+        let old_session = self.get_session(session_id)?;
+        let info = old_session.connect_info.clone();
+        let terminal_ids: Vec<String> = old_session.terminals.read().unwrap().keys().cloned().collect();
         // ponytail: use AppHandle from command context — self.app_handle is never initialised
         self.disconnect(session_id).await.ok();
-        let result = tokio::time::timeout(std::time::Duration::from_secs(30), self.connect(
+        let result = tokio::time::timeout(std::time::Duration::from_secs(30), Self::do_connect(
             session_id.to_string(),
             info.host,
             info.port,
             info.username,
             info.password,
             info.key_path,
-            app_handle,
+            app_handle.clone(),
             info.cols,
             info.rows,
         )).await;
         match result {
-            Ok(r) => r,
+            Ok(Ok(session)) => {
+                for terminal_id in terminal_ids {
+                    session_create_terminal(
+                        &session,
+                        session_id,
+                        &terminal_id,
+                        app_handle.clone(),
+                        info.cols,
+                        info.rows,
+                    ).await?;
+                }
+                self.sessions.write().unwrap().insert(session_id.to_string(), session);
+                Ok(())
+            }
+            Ok(Err(error)) => Err(error),
             Err(_) => Err("Reconnect timed out (30s)".to_string()),
         }
     }
+}
+
+
+fn validate_terminal_id(terminal_id: &str) -> Result<(), String> {
+    if terminal_id.is_empty() || terminal_id.len() > 64 {
+        return Err("Invalid terminal id".to_string());
+    }
+    if !terminal_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Invalid terminal id".to_string());
+    }
+    Ok(())
+}
+
+fn get_terminal_channel(session: &SshSession, terminal_id: &str) -> Result<TerminalChannel, String> {
+    session.terminals.read().unwrap()
+        .get(terminal_id)
+        .cloned()
+        .ok_or_else(|| "Terminal not found".to_string())
+}
+
+pub async fn session_create_terminal(
+    session: &SshSession,
+    session_id: &str,
+    terminal_id: &str,
+    app_handle: AppHandle,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    validate_terminal_id(terminal_id)?;
+    {
+        let terminals = session.terminals.read().unwrap();
+        if terminals.contains_key(terminal_id) {
+            return Ok(());
+        }
+        if terminals.len() >= MAX_TERMINALS_PER_SESSION {
+            return Err(format!("A server can have at most {} terminals", MAX_TERMINALS_PER_SESSION));
+        }
+    }
+
+    let mut channel = session_open_channel(session).await?;
+    channel
+        .request_pty(true, "xterm-256color", cols.max(1), rows.max(1), 0, 0, &[])
+        .await
+        .map_err(|e| format!("PTY request failed: {}", e))?;
+    channel
+        .request_shell(true)
+        .await
+        .map_err(|e| format!("Shell request failed: {}", e))?;
+
+    let (input_tx, mut input_rx) = mpsc::channel::<Vec<u8>>(256);
+    let (resize_tx, mut resize_rx) = mpsc::channel::<(u32, u32)>(32);
+    let (close_tx, mut close_rx) = mpsc::channel::<()>(1);
+    session.terminals.write().unwrap().insert(
+        terminal_id.to_string(),
+        TerminalChannel { input_tx, resize_tx, close_tx },
+    );
+
+    let terminals = session.terminals.clone();
+    let closing = session.closing.clone();
+    let sid = session_id.to_string();
+    let tid = terminal_id.to_string();
+    let ah = app_handle.clone();
+    let _ = app_handle.emit("ssh-terminal-opened", serde_json::json!({
+        "sessionId": session_id,
+        "terminalId": terminal_id,
+    }));
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                msg = channel.wait() => {
+                    match msg {
+                        Some(ChannelMsg::Data { data }) => {
+                            let text = String::from_utf8_lossy(&data).to_string();
+                            let _ = ah.emit("ssh-terminal-output", serde_json::json!({
+                                "sessionId": sid,
+                                "terminalId": tid,
+                                "data": text,
+                            }));
+                        }
+                        Some(ChannelMsg::Close) | Some(ChannelMsg::Eof) | None => break,
+                        _ => {}
+                    }
+                }
+                Some(data) = input_rx.recv() => {
+                    if channel.data(&mut Cursor::new(&data)).await.is_err() {
+                        break;
+                    }
+                }
+                Some((cols, rows)) = resize_rx.recv() => {
+                    let _ = channel.window_change(cols.max(1), rows.max(1), 0, 0).await;
+                }
+                _ = close_rx.recv() => {
+                    let _ = channel.eof().await;
+                    let _ = channel.close().await;
+                    break;
+                }
+            }
+        }
+        terminals.write().unwrap().remove(&tid);
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        if !closing.load(Ordering::SeqCst) {
+            let _ = ah.emit("ssh-terminal-closed", serde_json::json!({
+                "sessionId": sid,
+                "terminalId": tid,
+            }));
+        }
+    });
+
+    Ok(())
+}
+
+pub async fn session_terminal_input(session: &SshSession, terminal_id: &str, data: &[u8]) -> Result<(), String> {
+    get_terminal_channel(session, terminal_id)?
+        .input_tx
+        .send(data.to_vec())
+        .await
+        .map_err(|_| "Failed to send terminal input".to_string())
+}
+
+pub async fn session_terminal_resize(session: &SshSession, terminal_id: &str, cols: u32, rows: u32) -> Result<(), String> {
+    get_terminal_channel(session, terminal_id)?
+        .resize_tx
+        .send((cols, rows))
+        .await
+        .map_err(|_| "Failed to resize terminal".to_string())
+}
+
+pub async fn session_close_terminal(session: &SshSession, terminal_id: &str) -> Result<(), String> {
+    get_terminal_channel(session, terminal_id)?
+        .close_tx
+        .send(())
+        .await
+        .map_err(|_| "Failed to close terminal".to_string())
 }
 
 
@@ -1669,6 +1772,7 @@ pub async fn session_write_file_bytes(session: &SshSession, path: &str, content:
 }
 
 pub async fn session_disconnect(session: &SshSession) -> Result<(), String> {
+    session.closing.store(true, Ordering::SeqCst);
     let h = session.handle.clone();
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), async {
         let h = h.lock().await;
@@ -1695,6 +1799,19 @@ mod tests {
     fn parse_curl_progress_no_percent() {
         assert_eq!(parse_curl_progress("downloading..."), None);
         assert_eq!(parse_curl_progress(""), None);
+    }
+
+    #[test]
+    fn terminal_id_validation_accepts_generated_ids() {
+        assert!(validate_terminal_id("terminal-1").is_ok());
+        assert!(validate_terminal_id("build_shell_2").is_ok());
+    }
+
+    #[test]
+    fn terminal_id_validation_rejects_unsafe_ids() {
+        assert!(validate_terminal_id("").is_err());
+        assert!(validate_terminal_id("terminal/1").is_err());
+        assert!(validate_terminal_id(&"a".repeat(65)).is_err());
     }
 
     // ===== SshCache =====

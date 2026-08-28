@@ -28,29 +28,57 @@ pub async fn ssh_connect(
 }
 
 #[tauri::command]
-pub async fn ssh_input(
+pub async fn ssh_terminal_create(
     ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    app: tauri::AppHandle,
     session_id: &str,
-    data: &str,
-) -> Result<(), String> {
-    // ponytail: extract session quickly, release lock before network operations
-    let mgr = ssh_mgr.lock().await;
-    let _session = mgr.get_session(session_id)?;
-    drop(mgr);
-    _session.input_tx.send(data.as_bytes().to_vec()).await.map_err(|_| "Failed to send input".to_string())
-}
-
-#[tauri::command]
-pub async fn ssh_resize(
-    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
-    session_id: &str,
+    terminal_id: &str,
     cols: u32,
     rows: u32,
 ) -> Result<(), String> {
     let mgr = ssh_mgr.lock().await;
-    let _session = mgr.get_session(session_id)?;
+    let session = mgr.get_session(session_id)?;
     drop(mgr);
-    _session.resize_tx.send((cols, rows)).await.map_err(|_| "Failed to send resize".to_string())
+    ssh::session_create_terminal(&session, session_id, terminal_id, app, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn ssh_terminal_input(
+    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    session_id: &str,
+    terminal_id: &str,
+    data: &str,
+) -> Result<(), String> {
+    let mgr = ssh_mgr.lock().await;
+    let session = mgr.get_session(session_id)?;
+    drop(mgr);
+    ssh::session_terminal_input(&session, terminal_id, data.as_bytes()).await
+}
+
+#[tauri::command]
+pub async fn ssh_terminal_resize(
+    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    session_id: &str,
+    terminal_id: &str,
+    cols: u32,
+    rows: u32,
+) -> Result<(), String> {
+    let mgr = ssh_mgr.lock().await;
+    let session = mgr.get_session(session_id)?;
+    drop(mgr);
+    ssh::session_terminal_resize(&session, terminal_id, cols, rows).await
+}
+
+#[tauri::command]
+pub async fn ssh_terminal_close(
+    ssh_mgr: tauri::State<'_, Arc<AsyncMutex<SshManager>>>,
+    session_id: &str,
+    terminal_id: &str,
+) -> Result<(), String> {
+    let mgr = ssh_mgr.lock().await;
+    let session = mgr.get_session(session_id)?;
+    drop(mgr);
+    ssh::session_close_terminal(&session, terminal_id).await
 }
 
 #[tauri::command]
