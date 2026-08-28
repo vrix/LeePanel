@@ -218,7 +218,7 @@ export default function ServerPanel({ sessionId, connHost, connUsername, initial
           </button>
         ))}
       </nav>
-      <div className="sp-content">
+      <div className={`sp-content ${activeSection === 'terminal' ? 'terminal-active' : ''}`}>
         {/* Terminal always mounted to preserve SSH session */}
         <div style={{ display: activeSection === 'terminal' ? 'block' : 'none', height: '100%' }}>
           <TerminalTabs

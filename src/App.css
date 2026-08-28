@@ -3213,6 +3213,11 @@ body.dragging-files * {
   min-height: 0;
 }
 
+.sp-content.terminal-active {
+  padding: 0;
+  overflow: hidden;
+}
+
 /* ===== Per-server terminal tabs ===== */
 .terminal-tabs-layout {
   display: flex;
@@ -3221,8 +3226,8 @@ body.dragging-files * {
   height: 100%;
   min-height: 0;
   background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 0;
+  border-radius: 0;
   overflow: hidden;
 }
 
