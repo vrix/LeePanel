@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef, useMemo, useImperativeHandle, forwardRef } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../sudoPrompt'
 import { listen } from '@tauri-apps/api/event'
 
 import { useTranslation } from 'react-i18next'
@@ -369,6 +369,8 @@ export default forwardRef<FileBrowserHandle, FileBrowserProps>(function FileBrow
       const parts = raw.split('---').map(s => s.trim())
       const availBytes = parseInt(parts[0]) || 0
       const writeOk = parts[1] === 'OK'
+      // 第 4 段：会话模式标记（SUDO_MODE / ROOT_MODE），旧后端无此段则按 ROOT_MODE 处理
+      const sudoMode = parts[3] === 'SUDO_MODE'
       // Parse file list with type code from find -printf '%y': d=dir, f=file, l=link, etc.
       const fileMap = new Map<string, 'file' | 'dir'>()
       ;(parts[2] || '').split('\n').filter(Boolean).forEach(line => {
@@ -381,7 +383,8 @@ export default forwardRef<FileBrowserHandle, FileBrowserProps>(function FileBrow
       })
 
       if (!writeOk) {
-        showToast(t('files.noWritePerm'), 'error')
+        // 提权模式：解释 SFTP 文件操作无法提权的协议边界，避免"为什么提权还不能写"的困惑
+        showToast(sudoMode ? t('files.noWritePermSudo') : t('files.noWritePerm'), 'error')
         return { ok: false, existingFiles: fileMap }
       }
       if (availBytes < 1024) {
@@ -1707,7 +1710,7 @@ export default forwardRef<FileBrowserHandle, FileBrowserProps>(function FileBrow
         </div>
 
         <div className="fb-search-box">
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="#656d76"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85zm-5.242.656a5 5 0 1 1 0-10 5 5 0 0 1 0 10z"/></svg>
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="var(--text-muted)"><path d="M11.742 10.344a6.5 6.5 0 1 0-1.397 1.398h-.001l3.85 3.85a1 1 0 0 0 1.415-1.414l-3.85-3.85zm-5.242.656a5 5 0 1 1 0-10 5 5 0 0 1 0 10z"/></svg>
           <input
             className="fb-search-input"
             placeholder={t('files.searchPlaceholder')}

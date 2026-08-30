@@ -34,6 +34,8 @@ export default forwardRef<TerminalHandle, TerminalTabsProps>(function TerminalTa
 
   useImperativeHandle(ref, () => ({
     sendCommand: (command: string) => terminalRefs.current.get(activeIdRef.current)?.sendCommand(command),
+    typeCommand: (command: string) => terminalRefs.current.get(activeIdRef.current)?.typeCommand(command),
+    focus: () => terminalRefs.current.get(activeIdRef.current)?.focus(),
     clear: () => terminalRefs.current.get(activeIdRef.current)?.clear(),
     restart: () => terminalRefs.current.get(activeIdRef.current)?.restart(),
   }), [])

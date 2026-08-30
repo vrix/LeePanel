@@ -1,6 +1,9 @@
+mod audit;
 mod config;
+mod credentials;
 mod db;
 mod mcp;
+mod permissions;
 mod server;
 mod ssh;
 mod tunnel;
@@ -14,6 +17,11 @@ use tauri::Manager;
 use tokio::sync::Mutex as AsyncMutex;
 
 type DbPool = std::sync::Mutex<SqliteConn>;
+
+/// Pending host-key confirmation callbacks: session_id -> oneshot sender(bool = trusted).
+/// Registered during the SSH handshake, resolved by `ssh_confirm_host_key`.
+pub(crate) type HostKeyPending =
+    std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<bool>>>>;
 
 // ===== App Entry =====
 
@@ -43,9 +51,17 @@ pub fn run() {
 
             // Initialize SQLite database
             let db = db::init_db().expect("Failed to initialize database");
+            // 凭据安全迁移：历史明文凭据 → 系统钥匙串（幂等；失败仅告警，不阻断启动）
+            if let Err(e) = db::migrate_credentials(&db) {
+                log::warn!("Credential migration failed: {}", e);
+            }
             app.manage(db);
 
             mcp::start_broker(app.handle().clone());
+            // Pending host-key confirmations (TOFU known_hosts)
+            let host_key_pending: HostKeyPending =
+                std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+            app.manage(host_key_pending);
 
             Ok(())
         })
@@ -60,13 +76,28 @@ pub fn run() {
             commands::ssh::ssh_download_to_local, commands::ssh::ssh_save_as_local, commands::ssh::ssh_save_pause, commands::ssh::ssh_save_resume, commands::ssh::ssh_save_stop,
             commands::ssh::ssh_compress, commands::ssh::ssh_extract, commands::ssh::ssh_reconnect,
             commands::ssh::ssh_generate_keypair, commands::ssh::save_key_to_local,
+            commands::ssh::ssh_confirm_host_key,
+            commands::ssh::ssh_set_sudo_password, commands::ssh::ssh_generate_sudoers,
+            // SSH 2FA（v9）
+            commands::tfa::tfa_get_status, commands::tfa::tfa_install,
+            commands::tfa::tfa_configure, commands::tfa::tfa_configure_light,
+            commands::tfa::tfa_enroll, commands::tfa::tfa_read_secret, commands::tfa::tfa_disable,
+            // Known hosts (SSH server identity, TOFU)
+            commands::config::known_hosts_list, commands::config::known_hosts_delete,
+            commands::config::known_hosts_add, commands::config::known_hosts_import_from_ssh,
             // Config
             commands::config::config_list, commands::config::config_save, commands::config::config_delete, commands::config::config_save_credentials,
+            commands::config::config_set_tfa_enabled,
             commands::config::clear_proxy_env,
             // MCP / AI Integration
             mcp::mcp_get_status, mcp::mcp_register, mcp::mcp_unregister,
             mcp::mcp_list_permissions, mcp::mcp_set_server_permission,
             mcp::mcp_list_audit,
+            // Credentials (system keyring)
+            commands::credentials::credential_set, commands::credentials::credential_get,
+            commands::credentials::credential_delete, commands::credentials::credential_delete_single,
+            commands::credentials::credential_available,
+            commands::credentials::credential_migration_count,
             // Settings
             commands::config::settings_load, commands::config::settings_save,
             // Data Directory
@@ -91,7 +122,6 @@ pub fn run() {
             commands::server::server_redis_dbsize_all, commands::server::server_redis_scan_keys,
             commands::server::server_redis_set_key, commands::server::server_redis_del_key,
             commands::server::server_redis_flushdb, commands::server::server_redis_save_backup, commands::server::server_redis_list_backups,
-            commands::server::server_check_lnmp, commands::server::server_install_lnmp,
             // Sites
             commands::server_ops::server_list_sites, commands::server_ops::server_create_site,
             commands::server_ops::server_recommend_site_port, commands::server_ops::server_check_site_port,
@@ -148,6 +178,8 @@ pub fn run() {
             commands::tunnel::tunnel_restore_batch,
             // Port Management
             commands::port::port_list, commands::port::port_query, commands::port::port_kill,
+            // Audit Log
+            commands::audit::audit_list, commands::audit::audit_clear, commands::audit::audit_count,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

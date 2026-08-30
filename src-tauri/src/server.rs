@@ -393,269 +393,6 @@ echo "PHP_VER=$(echo "$_pver" | head -1 | grep -oP '[\d]+\.[\d]+\.[\d]+' | head 
     Ok(statuses)
 }
 
-// ===== LNMP Install =====
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct LnmpInstallConfig {
-    pub install_nginx: bool,
-    pub install_php: bool,
-    // ponytail: php_version removed — system package manager picks the version
-}
-
-#[derive(Serialize, Deserialize, Clone, Debug)]
-pub struct LnmpStatus {
-    pub nginx_installed: bool,
-    pub php_installed: bool,
-    pub nginx_version: String,
-    pub php_version: String,
-}
-
-/// Check which LNMP components are currently installed
-pub async fn check_lnmp_status(
-    session: &SshSession,
-    cache: &SshCache,
-    session_id: &str,
-) -> Result<LnmpStatus, String> {
-    // ponytail: cache LNMP status for connection lifetime (changes only on install/uninstall)
-    if let Some(cached) = cache.get(session_id, "lnmp_status", 0) {
-        if let Ok(status) = serde_json::from_str::<LnmpStatus>(&cached) {
-            return Ok(status);
-        }
-    }
-    let (stdout, _, _) = crate::ssh::session_exec_with_output(session,
-            r#"
-echo "NGINX=$(( command -v nginx || [ -x /www/server/nginx/sbin/nginx ] ) >/dev/null 2>&1 && echo yes || echo no)"
-echo "PHP=$(( command -v php || ls /www/server/php/*/bin/php >/dev/null 2>&1 ) >/dev/null 2>&1 && echo yes || echo no)"
-echo "NGINX_VER=$(nginx -v 2>&1 || /www/server/nginx/sbin/nginx -v 2>&1 | grep -oP '[\d.]+' || echo '')"
-echo "PHP_VER=$(php -v 2>/dev/null || $(ls /www/server/php/*/bin/php 2>/dev/null | tail -1) -v 2>/dev/null | head -1 | grep -oP '[\d]+\.[\d]+\.[\d]+' | head -1 || echo '')"
-"#,
-            15,
-        )
-        .await?;
-
-    let mut status = LnmpStatus {
-        nginx_installed: false,
-        php_installed: false,
-        nginx_version: String::new(),
-        php_version: String::new(),
-    };
-
-    for line in stdout.lines() {
-        if let Some((key, val)) = line.split_once('=') {
-            match key.trim() {
-                "NGINX" => status.nginx_installed = val.trim() == "yes",
-                "PHP" => status.php_installed = val.trim() == "yes",
-                "NGINX_VER" => status.nginx_version = val.trim().to_string(),
-                "PHP_VER" => status.php_version = val.trim().to_string(),
-                _ => {}
-            }
-        }
-    }
-
-    // ponytail: cache LNMP status
-    if let Ok(json) = serde_json::to_string(&status) {
-        cache.put(session_id, "lnmp_status", json);
-    }
-    Ok(status)
-}
-
-/// Generate an OS-appropriate LNMP install script
-fn generate_install_script(os: &OsInfo, config: &LnmpInstallConfig) -> String {
-    let mut script = String::new();
-
-    script.push_str("#!/bin/bash\n");
-    script.push_str("set -e\n");
-    script.push_str("export DEBIAN_FRONTEND=noninteractive\n");
-    script.push_str(r#"log() { echo "[$(date +%H:%M:%S)] $*"; }"#);
-    script.push('\n');
-    script.push_str(r#"err() { log "ERROR: $*"; exit 1; }"#);
-    script.push('\n');
-    script.push_str("log 'Starting LNMP installation...'\n");
-    script.push_str(&format!("log 'System: {} {} ({})'\n", os.distro, os.version, os.family));
-
-    if os.family == "debian" {
-        script.push_str("\n# Update package index\n");
-        script.push_str("log 'Updating package index...'\n");
-        script.push_str("apt-get update -y --allow-releaseinfo-change || true\n");
-
-        if config.install_nginx {
-            script.push_str("\n# Install Nginx\n");
-            script.push_str("log 'Installing Nginx...'\n");
-            script.push_str("apt-get install -y nginx || err 'Failed to install Nginx'\n");
-            script.push_str("systemctl enable nginx\n");
-            script.push_str("systemctl start nginx\n");
-            script.push_str("log 'Nginx installed successfully'\n");
-        }
-
-        if config.install_php {
-            script.push_str("\n# Install PHP\n");
-            script.push_str("log 'Installing PHP...'\n");
-            script.push_str("apt-get install -y php-fpm php-mysql php-curl php-gd php-mbstring php-xml php-zip || err 'Failed to install PHP'\n");
-            script.push_str("systemctl enable php-fpm\n");
-            script.push_str("systemctl start php-fpm\n");
-            script.push_str("log 'PHP installed successfully'\n");
-        }
-    } else if os.family == "rhel" {
-        // CentOS / RHEL / Rocky / Alma
-        let pkg_mgr = if os.version.starts_with('9') || os.version.starts_with("8.") {
-            "dnf"
-        } else {
-            "yum"
-        };
-
-        script.push_str("\n# Install EPEL repository\n");
-        script.push_str("log 'Installing EPEL repository...'\n");
-        script.push_str(&format!("{} install -y epel-release || true\n", pkg_mgr));
-
-        if config.install_nginx {
-            script.push_str("\n# Install Nginx\n");
-            script.push_str("log 'Installing Nginx...'\n");
-            script.push_str(&format!("{} install -y nginx || err 'Failed to install Nginx'\n", pkg_mgr));
-            script.push_str("systemctl enable nginx\n");
-            script.push_str("systemctl start nginx\n");
-            script.push_str("log 'Nginx installed successfully'\n");
-        }
-
-        if config.install_php {
-            script.push_str("\n# Install PHP\n");
-            script.push_str("log 'Installing PHP...'\n");
-            script.push_str(&format!("{} install -y php-fpm php-mysqlnd php-gd php-mbstring php-xml php-zip || err 'Failed to install PHP'\n", pkg_mgr));
-            script.push_str("systemctl enable php-fpm\n");
-            script.push_str("systemctl start php-fpm\n");
-            script.push_str("log 'PHP installed successfully'\n");
-        }
-    } else {
-        return format!("#!/bin/bash\necho 'ERROR: Unsupported OS family: {}'\nexit 1\n", os.family);
-    }
-
-    // Firewall configuration hints
-    script.push_str("\n# Configure firewall\n");
-    if os.family == "debian" {
-        script.push_str("if command -v ufw >/dev/null 2>&1; then\n");
-        script.push_str("  log 'Configuring UFW firewall...'\n");
-        if config.install_nginx {
-            script.push_str("  ufw allow 'Nginx Full' || true\n");
-        }
-        script.push_str("fi\n");
-    } else {
-        script.push_str("if command -v firewall-cmd >/dev/null 2>&1; then\n");
-        script.push_str("  log 'Configuring firewalld...'\n");
-        if config.install_nginx {
-            script.push_str("  firewall-cmd --permanent --add-service=http || true\n");
-            script.push_str("  firewall-cmd --permanent --add-service=https || true\n");
-        }
-        script.push_str("  firewall-cmd --reload || true\n");
-        script.push_str("fi\n");
-    }
-
-    script.push_str("\nlog 'LNMP installation completed successfully!'\n");
-    script.push_str("echo 'INSTALL_SUCCESS'\n");
-
-    script
-}
-
-/// Install LNMP stack on the remote server, emitting progress events
-pub async fn install_lnmp(
-    session: &SshSession,
-    cache: &SshCache,
-    session_id: &str,
-    config: &LnmpInstallConfig,
-    app_handle: &AppHandle,
-) -> Result<String, String> {
-    // Detect OS first
-    let os = detect_os(session, cache, session_id).await?;
-
-    if os.family == "unknown" {
-        return Err(format!("Unsupported operating system: {}", os.distro));
-    }
-
-    // Generate install script
-    let script = generate_install_script(&os, config);
-
-    // Write script to remote server
-    crate::ssh::session_write_file(session, "/tmp/lnmp-install.sh", &script)
-        .await?;
-
-    // Make it executable and run it
-    // Use a shell channel to stream output
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    channel
-        .exec(true, "bash /tmp/lnmp-install.sh")
-        .await
-        .map_err(|e| format!("Failed to start install script: {}", e))?;
-
-    let mut full_output = String::new();
-    let mut exit_code: i32 = -1;
-    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(1800); // 30 min timeout
-
-    loop {
-        tokio::select! {
-            msg = channel.wait() => {
-                match msg {
-                    Some(russh::ChannelMsg::Data { data }) => {
-                        let text = String::from_utf8_lossy(&data);
-                        full_output.push_str(&text);
-                        // Emit every output line to the UI in real time
-                        for line in text.lines() {
-                            if !line.trim().is_empty() {
-                                let _ = app_handle.emit("lnmp-install-progress", serde_json::json!({
-                                    "sessionId": session_id,
-                                    "line": line,
-                                    "status": "installing",
-                                }));
-                            }
-                        }
-                    }
-                    Some(russh::ChannelMsg::ExtendedData { data, ext }) => {
-                        if ext == 1 {
-                            let text = String::from_utf8_lossy(&data);
-                            full_output.push_str(&text);
-                            for line in text.lines() {
-                                if !line.trim().is_empty() {
-                                    let _ = app_handle.emit("lnmp-install-progress", serde_json::json!({
-                                        "sessionId": session_id,
-                                        "line": line,
-                                        "status": "installing",
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                    Some(russh::ChannelMsg::ExitStatus { exit_status }) => {
-                        exit_code = exit_status as i32;
-                    }
-                    Some(russh::ChannelMsg::Eof) | Some(russh::ChannelMsg::Close) | None => break,
-                    _ => {}
-                }
-            }
-            _ = tokio::time::sleep_until(deadline) => {
-                return Err("LNMP installation timed out (30 minutes)".to_string());
-            }
-        }
-    }
-
-    // Emit final status
-    // ponytail: russh may deliver ExitStatus after Eof/Close, so exit_code stays -1.
-    // Fall back to checking the script's own success marker in output.
-    let script_succeeded = full_output.contains("INSTALL_SUCCESS");
-
-    if exit_code == 0 || script_succeeded {
-        let _ = app_handle.emit("lnmp-install-progress", serde_json::json!({
-            "sessionId": session_id,
-            "line": "Installation completed successfully!",
-            "status": "done",
-        }));
-        Ok(full_output)
-    } else {
-        let _ = app_handle.emit("lnmp-install-progress", serde_json::json!({
-            "sessionId": session_id,
-            "line": format!("Installation failed (exit code {})", exit_code),
-            "status": "error",
-        }));
-        Err(format!("Installation failed (exit code {}):\n{}", exit_code, full_output))
-    }
-}
-
 // ===== Service Management =====
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -3530,10 +3267,8 @@ pub async fn setup_ssl(
         } else {
             "yum install -y --nogpgcheck --assumeyes certbot python3-certbot-nginx || dnf install -y --nogpgcheck --assumeyes certbot python3-certbot-nginx"
         };
-        // Stream certbot install output
-        let mut install_channel = crate::ssh::session_open_channel(session).await?;
-        install_channel.exec(true, install_cmd).await
-            .map_err(|e| format!("Failed to install certbot: {}", e))?;
+        // Stream certbot install output (权限模型 v8：统一 sudo 包装)
+        let (mut install_channel, _) = crate::ssh::session_exec_channel(session, install_cmd).await?;
         let install_deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(180);
         loop {
             tokio::select! {
@@ -3593,9 +3328,7 @@ pub async fn setup_ssl(
     );
     emit(&format!("Running: {}", cmd), "installing");
 
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    channel.exec(true, cmd.as_str()).await
-        .map_err(|e| format!("Failed to start certbot: {}", e))?;
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, cmd.as_str()).await?;
 
     let mut full_output = String::new();
     let mut exit_code: i32 = -1;
@@ -4325,6 +4058,9 @@ pub struct SoftwareInfo {
     pub version: String,
     pub service_name: String,
     pub running: bool,
+    // ponytail: server-side resolved config file path (empty = not resolvable)
+    #[serde(default)]
+    pub config_path: String,
 }
 
 /// Get list of available software and their install status
@@ -4605,6 +4341,9 @@ if command -v postgres &>/dev/null || [ -x /usr/lib/postgresql/*/bin/postgres ] 
   echo "PGSQL_INSTALLED=1"
   echo "PGSQL_VERSION=$(psql -V 2>/dev/null | grep -oP '[\d]+\.[\d]+' | head -1 || echo '')"
   echo "PGSQL_RUNNING=$(systemctl is-active postgresql 2>/dev/null || echo inactive)"
+  # ponytail: resolve real config file path from disk (Debian/Ubuntu multi-cluster + RHEL layouts).
+  # Does not depend on server running or psql client version; empty when not installed.
+  echo "PGSQL_CONFIG=$(ls /etc/postgresql/*/*/postgresql.conf /var/lib/pgsql/*/data/postgresql.conf /var/lib/pgsql/data/postgresql.conf 2>/dev/null | head -1 || echo '')"
 else
   echo "PGSQL_INSTALLED=0"
 fi
@@ -4632,6 +4371,7 @@ fi
         version: get("NGINX_VERSION"),
         service_name: "nginx".to_string(),
         running: get("NGINX_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // Apache - detect all installed versions
@@ -4650,6 +4390,7 @@ fi
                 version: get(&ver_key),
                 service_name: get(&svc_key),
                 running: get(&run_key) == "active",
+                config_path: String::new(),
             });
         }
     }
@@ -4663,6 +4404,7 @@ fi
             version: get("APACHE_VERSION"),
             service_name: get("APACHE_SERVICE"),
             running: get("APACHE_RUNNING") == "active",
+            config_path: String::new(),
         });
     }
 
@@ -4675,6 +4417,7 @@ fi
         version: get("MYSQL_VERSION"),
         service_name: get("MYSQL_SERVICE"),
         running: get("MYSQL_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // PHP - detect all installed versions (dynamic, no hardcoded list)
@@ -4701,6 +4444,7 @@ fi
                 version: fullver.to_string(),
                 service_name: svc.to_string(),
                 running,
+                config_path: String::new(),
             });
             i += 4;
         } else {
@@ -4717,6 +4461,7 @@ fi
         version: get("PHP_GENERIC_VERSION"),
         service_name: get("PHP_GENERIC_SERVICE"),
         running: get("PHP_GENERIC_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // Redis
@@ -4728,6 +4473,7 @@ fi
         version: get("REDIS_VERSION"),
         service_name: "redis".to_string(),
         running: get("REDIS_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // Memcached
@@ -4739,6 +4485,7 @@ fi
         version: get("MEMCACHED_VERSION"),
         service_name: "memcached".to_string(),
         running: get("MEMCACHED_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // Node.js
@@ -4750,6 +4497,7 @@ fi
         version: get("NODEJS_VERSION"),
         service_name: String::new(),
         running: false,
+        config_path: String::new(),
     });
 
     // zip
@@ -4761,6 +4509,7 @@ fi
         version: get("ZIP_VERSION"),
         service_name: String::new(),
         running: false,
+        config_path: String::new(),
     });
 
     // unzip
@@ -4772,6 +4521,7 @@ fi
         version: get("UNZIP_VERSION"),
         service_name: String::new(),
         running: false,
+        config_path: String::new(),
     });
 
     // Docker
@@ -4783,6 +4533,7 @@ fi
         version: get("DOCKER_VERSION"),
         service_name: "docker".to_string(),
         running: get("DOCKER_RUNNING") == "active",
+        config_path: String::new(),
     });
 
     // Podman is daemonless; an empty service name keeps service controls hidden.
@@ -4794,6 +4545,7 @@ fi
         version: get("PODMAN_VERSION"),
         service_name: String::new(),
         running: false,
+        config_path: String::new(),
     });
 
     // PostgreSQL
@@ -4805,6 +4557,7 @@ fi
         version: get("PGSQL_VERSION"),
         service_name: "postgresql".to_string(),
         running: get("PGSQL_RUNNING") == "active",
+        config_path: get("PGSQL_CONFIG"),
     });
 
     // ponytail: cache software list
@@ -4874,6 +4627,7 @@ fi
             version: get(&format!("{}VERSION", prefix)),
             service_name: get(&format!("{}SERVICE", prefix)),
             running: get(&format!("{}RUNNING", prefix)) == "active",
+            config_path: String::new(),
         });
     }
     Ok(list)
@@ -4960,12 +4714,13 @@ echo "ACTION_SUCCESS"
         "status": "running",
     }));
 
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    // ponytail: redirect output to log file (not SSH channel) so install survives disconnect
-    // write action info for recovery: "action:display_name"
-    let info_cmd: String = format!("echo $$ > /tmp/leepanel-install.pid; echo '{}:{}' > /tmp/leepanel-install.info; > /tmp/leepanel-install.log; bash /tmp/software-action.sh >> /tmp/leepanel-install.log 2>&1; rm -f /tmp/leepanel-install.pid /tmp/leepanel-install.info", action, display_name);
-    channel.exec(true, info_cmd).await
-        .map_err(|e| format!("Failed to start script: {}", e))?;
+    // 权限模型 v8：复合命令整条写入运行脚本后整体 sudo 执行。
+    // 原因：sudo -S 前缀只提权命令链第一段，后续 `bash /tmp/software-action.sh`
+    // 会以普通用户运行导致安装失败（exit -1）；脚本文件方式让整条链以 root 执行，
+    // 且 $$/引号在文件内保持原样。
+    let run_script: String = format!("echo $$ > /tmp/leepanel-install.pid; echo '{}:{}' > /tmp/leepanel-install.info; > /tmp/leepanel-install.log; chmod 644 /tmp/leepanel-install.log; bash /tmp/software-action.sh >> /tmp/leepanel-install.log 2>&1; rm -f /tmp/leepanel-install.pid /tmp/leepanel-install.info", action, display_name);
+    crate::ssh::session_write_file(session, "/tmp/leepanel-run.sh", &run_script).await?;
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, "bash /tmp/leepanel-run.sh").await?;
     // ponytail: tail the log file for real-time output display
     let mut tail_channel = crate::ssh::session_open_channel(session).await?;
     let _ = tail_channel.exec(true, "tail -f /tmp/leepanel-install.log").await;
@@ -5270,12 +5025,8 @@ fi
     // Write script to remote server
     crate::ssh::session_write_file(session, "/tmp/clean-sources.sh", cmd).await?;
     
-    // Execute with streaming output
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    channel
-        .exec(true, "bash /tmp/clean-sources.sh")
-        .await
-        .map_err(|e| format!("Failed to start script: {}", e))?;
+    // Execute with streaming output (权限模型 v8：统一 sudo 包装)
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, "bash /tmp/clean-sources.sh").await?;
     
     let event_name = "sources-action-progress";
     let mut full_output = String::new();
@@ -5447,14 +5198,13 @@ pub async fn software_action(
         "status": "running",
     }));
 
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    // ponytail: redirect output to log file (not SSH channel) so install survives disconnect
-    // write action info for recovery: "action:display_name"
-    let info_cmd: String = format!("echo $$ > /tmp/leepanel-install.pid; echo '{}:{}' > /tmp/leepanel-install.info; > /tmp/leepanel-install.log; bash /tmp/software-action.sh >> /tmp/leepanel-install.log 2>&1; rm -f /tmp/leepanel-install.pid /tmp/leepanel-install.info", action, display_name);
-    channel
-        .exec(true, info_cmd)
-        .await
-        .map_err(|e| format!("Failed to start script: {}", e))?;
+    // 权限模型 v8：复合命令整条写入运行脚本后整体 sudo 执行。
+    // 原因：sudo -S 前缀只提权命令链第一段，后续 `bash /tmp/software-action.sh`
+    // 会以普通用户运行导致安装失败（exit -1）；脚本文件方式让整条链以 root 执行，
+    // 且 $$/引号在文件内保持原样。
+    let run_script: String = format!("echo $$ > /tmp/leepanel-install.pid; echo '{}:{}' > /tmp/leepanel-install.info; > /tmp/leepanel-install.log; chmod 644 /tmp/leepanel-install.log; bash /tmp/software-action.sh >> /tmp/leepanel-install.log 2>&1; rm -f /tmp/leepanel-install.pid /tmp/leepanel-install.info", action, display_name);
+    crate::ssh::session_write_file(session, "/tmp/leepanel-run.sh", &run_script).await?;
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, "bash /tmp/leepanel-run.sh").await?;
     // ponytail: tail the log file for real-time output display
     let mut tail_channel = crate::ssh::session_open_channel(session).await?;
     let _ = tail_channel.exec(true, "tail -f /tmp/leepanel-install.log").await;
@@ -6556,8 +6306,10 @@ pub struct SshAuthMode {
     pub pubkey: bool,
 }
 
-/// Generate SSH key pair locally (no SSH connection needed)
-pub fn generate_ssh_keypair(algorithm: &str) -> Result<SshKeyPair, String> {
+/// Generate SSH key pair locally (no SSH connection needed).
+/// If `passphrase` is non-empty, the private key is encrypted (PKCS#8 encrypted PEM);
+/// otherwise an unencrypted key is produced.
+pub fn generate_ssh_keypair(algorithm: &str, passphrase: Option<&str>) -> Result<SshKeyPair, String> {
     use russh_keys::PublicKeyBase64;
 
     let key_pair = match algorithm {
@@ -6569,8 +6321,17 @@ pub fn generate_ssh_keypair(algorithm: &str) -> Result<SshKeyPair, String> {
     };
 
     let mut pem_buf = Vec::new();
-    russh_keys::encode_pkcs8_pem(&key_pair, &mut pem_buf)
-        .map_err(|e| format!("Failed to encode private key: {}", e))?;
+    match passphrase.filter(|p| !p.is_empty()) {
+        Some(pp) => {
+            // PKCS#8 encrypted PEM ("BEGIN ENCRYPTED PRIVATE KEY") — PBKDF2-SHA256/AES-256-CBC
+            russh_keys::encode_pkcs8_pem_encrypted(&key_pair, pp.as_bytes(), 10_000, &mut pem_buf)
+                .map_err(|e| format!("Failed to encode encrypted private key: {}", e))?;
+        }
+        None => {
+            russh_keys::encode_pkcs8_pem(&key_pair, &mut pem_buf)
+                .map_err(|e| format!("Failed to encode private key: {}", e))?;
+        }
+    }
     let private_key_pem = String::from_utf8(pem_buf)
         .map_err(|e| format!("Invalid UTF-8 in PEM output: {}", e))?;
 
@@ -7374,11 +7135,8 @@ async fn docker_stream_exec(
     timeout_secs: u64,
     app_handle: &AppHandle,
 ) -> Result<String, String> {
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    channel
-        .exec(true, cmd)
-        .await
-        .map_err(|e| format!("Failed to execute command: {}", e))?;
+    // 权限模型 v8：统一 sudo 包装
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, cmd).await?;
 
     let mut full_output = String::new();
     let mut exit_code: i32 = -1;
@@ -7450,11 +7208,8 @@ async fn stream_ssh_command(
     app_handle: &AppHandle,
     event_name: &str,
 ) -> Result<(String, i32), String> {
-    let mut channel = crate::ssh::session_open_channel(session).await?;
-    channel
-        .exec(true, cmd)
-        .await
-        .map_err(|e| format!("Failed to execute command: {}", e))?;
+    // 权限模型 v8：统一 sudo 包装
+    let (mut channel, _) = crate::ssh::session_exec_channel(session, cmd).await?;
 
     let mut full_output = String::new();
     let mut exit_code: i32 = -1;
@@ -10467,4 +10222,83 @@ pub async fn kill_pid(
         });
     }
     Ok(format!("Process {} killed with {}", pid, if force { "SIGKILL" } else { "SIGTERM" }))
+}
+
+#[cfg(test)]
+mod keygen_tests {
+    use super::*;
+
+    // keygen 测试并行运行，临时文件必须唯一，否则并发读写同一路径互相干扰（flaky）。
+    static KEY_TEST_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    /// Write PEM to a temp file and attempt to load it with `russh_keys::load_secret_key`.
+    fn try_load(pem: &str, passphrase: Option<&str>) -> Result<(), String> {
+        let seq = KEY_TEST_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "leepanel_key_test_{}_{}.pem",
+            std::process::id(),
+            seq
+        ));
+        std::fs::write(&path, pem).map_err(|e| e.to_string())?;
+        let r = russh_keys::load_secret_key(&path, passphrase).map(|_| ());
+        let _ = std::fs::remove_file(&path);
+        r.map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn unencrypted_key_loads_without_passphrase() {
+        // regression guard: unencrypted key (no passphrase) must load — pubkey login relies on this
+        let kp = generate_ssh_keypair("ed25519", None).unwrap();
+        assert!(kp.private_key_pem.starts_with("-----BEGIN PRIVATE KEY-----"));
+        let res = try_load(&kp.private_key_pem, None);
+        assert!(res.is_ok(), "unencrypted key should load with None passphrase: {:?}", res.err());
+    }
+
+    #[test]
+    fn encrypted_key_requires_passphrase_and_loads_with_correct_one() {
+        let kp = generate_ssh_keypair("ed25519", Some("secret123")).unwrap();
+        // encrypted PKCS#8 header — must match the pre-check detection in ssh::key_file_is_encrypted
+        assert!(kp.private_key_pem.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----"));
+
+        // no passphrase → must fail (friendly "encrypted" error path)
+        let res_none = try_load(&kp.private_key_pem, None);
+        assert!(res_none.is_err(), "encrypted key must not load without passphrase");
+
+        // wrong passphrase → must fail
+        let res_wrong = try_load(&kp.private_key_pem, Some("wrong"));
+        assert!(res_wrong.is_err(), "encrypted key must not load with a wrong passphrase");
+
+        // correct passphrase → must load
+        let res_ok = try_load(&kp.private_key_pem, Some("secret123"));
+        assert!(res_ok.is_ok(), "encrypted key should load with correct passphrase: {:?}", res_ok.err());
+    }
+
+    #[test]
+    fn empty_passphrase_behaves_like_unencrypted() {
+        // UI sends an empty string when the user leaves the field blank.
+        // (ed25519 — the passphrase branch is algorithm-independent, and RSA-4096
+        //  key generation is impractically slow on some machines for a unit test)
+        let kp = generate_ssh_keypair("ed25519", Some("")).unwrap();
+        assert!(kp.private_key_pem.starts_with("-----BEGIN PRIVATE KEY-----"));
+        let res = try_load(&kp.private_key_pem, None);
+        assert!(res.is_ok(), "empty passphrase should produce an unencrypted, loadable key: {:?}", res.err());
+    }
+
+    #[test]
+    fn empty_string_passphrase_is_normalized_to_none_before_load() {
+        // regression guard (2026-08-22 bug): russh-keys treats Some("") as "try to decrypt"
+        // and misparses unencrypted PKCS#8 keys → "Der: unexpected ASN.1 DER tag: expected
+        // SEQUENCE, got INTEGER at DER byte 2". The connect path (ssh::do_connect) must
+        // normalize "" → None via filter(|p| !p.is_empty()) before load_secret_key.
+        let kp = generate_ssh_keypair("ed25519", None).unwrap();
+
+        // raw Some("") fails — documents the upstream behavior that motivates the fix
+        let res_raw = try_load(&kp.private_key_pem, Some(""));
+        assert!(res_raw.is_err(), "raw Some(\"\") must fail on unencrypted keys — if this passes, the normalization guard can be removed");
+
+        // with the same normalization do_connect applies, it must load
+        let normalized: Option<&str> = Some("").filter(|p| !p.is_empty());
+        let res = try_load(&kp.private_key_pem, normalized);
+        assert!(res.is_ok(), "normalized empty passphrase should load an unencrypted key: {:?}", res.err());
+    }
 }

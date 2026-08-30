@@ -4,7 +4,7 @@ import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import { ClipboardAddon } from '@xterm/addon-clipboard'
 import '@xterm/xterm/css/xterm.css'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../sudoPrompt'
 import { listen } from '@tauri-apps/api/event'
 import { shouldBlockMouseMode } from './terminalMouseModes'
 import { shouldCopyTerminalSelection } from './terminalKeyboard'
@@ -19,6 +19,10 @@ interface TerminalProps {
 
 export interface TerminalHandle {
   sendCommand: (cmd: string) => void
+  /** Fill the command into the terminal WITHOUT pressing enter (for quick commands bar) */
+  typeCommand: (cmd: string) => void
+  /** Move keyboard focus into the terminal so Enter executes the typed command */
+  focus: () => void
   clear: () => void
   restart: () => void
 }
@@ -98,6 +102,9 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
       allowProposedApi: true,
       theme: theme === 'light' ? XTERM_LIGHT_THEME : XTERM_DARK_THEME,
       allowTransparency: true,
+      // Alt+click forces local selection on macOS (Shift does it on Win/Linux),
+      // so text stays copyable even while tmux/vim mouse mode is active
+      macOptionClickForcesSelection: true,
     })
 
     const fitAddon = new FitAddon()
@@ -220,6 +227,16 @@ export default forwardRef<TerminalHandle, TerminalProps>(function Terminal({ ses
       if (sid && termRef.current) {
         invoke('ssh_terminal_input', { sessionId: sid, terminalId, data: cmd + '\r' })
       }
+    },
+    // ponytail: fill without enter so the user can review/confirm before running
+    typeCommand: (cmd: string) => {
+      const sid = sidRef.current
+      if (sid && termRef.current) {
+        invoke('ssh_input', { sessionId: sid, data: cmd })
+      }
+    },
+    focus: () => {
+      termRef.current?.focus()
     },
     clear: () => {
       termRef.current?.clear()

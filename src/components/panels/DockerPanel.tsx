@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../sudoPrompt'
 import { listen } from '@tauri-apps/api/event'
 import { useTranslation } from 'react-i18next'
+import { invokeWithSudo } from '../../sudoPrompt'
 import ServiceUnavailable from './ServiceUnavailable'
 import ImageMarketplace from './ImageMarketplace'
 
@@ -39,12 +40,18 @@ interface DockerBatchResult {
 
 interface DockerPanelProps {
   sessionId: string | null
+  connUsername?: string | null
   onNavigateToSoftware?: () => void
 }
 
 type DockerTab = 'containers' | 'images' | 'marketplace' | 'mirror'
 
-export default function DockerPanel({ sessionId, onNavigateToSoftware }: DockerPanelProps) {
+// ponytail: detect docker unix-socket permission errors (user not in docker group)
+function isDockerPermissionError(message: string): boolean {
+  return /permission denied/i.test(message) && /docker\.sock/i.test(message)
+}
+
+export default function DockerPanel({ sessionId, connUsername, onNavigateToSoftware }: DockerPanelProps) {
   const { t } = useTranslation()
   const [status, setStatus] = useState<DockerStatus | null>(null)
   const [statusLoading, setStatusLoading] = useState(true)
@@ -231,7 +238,7 @@ export default function DockerPanel({ sessionId, onNavigateToSoftware }: DockerP
     clearMessages()
     setContainerAction(container.id + action)
     try {
-      await invoke('server_docker_container_action', { sessionId, containerId: container.id, action })
+      await invokeWithSudo(() => invoke('server_docker_container_action', { sessionId, containerId: container.id, action }), sessionId)
       await fetchContainers()
     } catch (e) {
       setError(String(e))
@@ -489,7 +496,22 @@ export default function DockerPanel({ sessionId, onNavigateToSoftware }: DockerP
         </button>
       </div>
 
-      {error && <div className="docker-message docker-error">{error}</div>}
+      {error && (
+        <>
+          <div className="docker-message docker-error">{error}</div>
+          {isDockerPermissionError(error) && (
+            <div className="docker-message docker-error docker-permission-hint">
+              <div className="docker-permission-title">{t('dockerPanel.permissionTitle')}</div>
+              <div className="docker-permission-desc">{t('dockerPanel.permissionDesc')}</div>
+              <code className="docker-permission-cmd">
+                {t('dockerPanel.permissionCmd', { username: connUsername || 'username' })}
+              </code>
+              <div className="docker-permission-note">{t('dockerPanel.permissionReconnect')}</div>
+              <div className="docker-permission-note">{t('dockerPanel.permissionSelinux')}</div>
+            </div>
+          )}
+        </>
+      )}
       {success && <div className="docker-message docker-success">{success}</div>}
 
       {/* Container runtime status card */}

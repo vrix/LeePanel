@@ -1,7 +1,8 @@
 import { useState, useEffect, useRef } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../sudoPrompt'
 import { listen } from '@tauri-apps/api/event'
 import { useTranslation } from 'react-i18next'
+import { invokeWithSudo } from '../../sudoPrompt'
 
 interface SoftwareInfo {
   name: string
@@ -11,6 +12,7 @@ interface SoftwareInfo {
   version: string
   service_name: string
   running: boolean
+  config_path: string
 }
 
 interface SoftwareRepoProps {
@@ -251,13 +253,13 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     setActionLabel(`${action === 'install' ? 'Installing' : 'Uninstalling'} ${sw.display_name}`)
 
     try {
-      await invoke('server_software_action', {
+      await invokeWithSudo(() => invoke('server_software_action', {
         sessionId,
         software: sw.name,
         action,
         options: opts,
         displayName: sw.display_name,
-      })
+      }), sessionId)
       setLogStatus('done')
     } catch (e) {
       const msg = String(e)
@@ -269,7 +271,7 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
   const handleServiceAction = async (sw: SoftwareInfo, action: string) => {
     if (!sessionId || !sw.service_name) return
     try {
-      await invoke('server_service_action', { sessionId, service: sw.service_name, action })
+      await invokeWithSudo(() => invoke('server_service_action', { sessionId, service: sw.service_name, action }), sessionId)
       setTimeout(loadSoftware, 1000)
     } catch (e) {
       setError(`${action} failed: ${e}`)
@@ -358,7 +360,7 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     setCleanLogs([t('software.cleaningSources')])
     setCleanLogStatus('running')
     try {
-      await invoke('server_clean_and_update_sources', { sessionId })
+      await invokeWithSudo(() => invoke('server_clean_and_update_sources', { sessionId }), sessionId)
       setCleanLogStatus('done')
     } catch (e) {
       const msg = String(e)
@@ -377,13 +379,13 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     setLogStatus('running')
     setActionLabel(`${sourceCompile ? t('software.compilingPHPSource', { version: selectedVersion }) : t('software.installingPHPVersion', { version: selectedVersion })}`)
     try {
-      await invoke('server_software_action', {
+      await invokeWithSudo(() => invoke('server_software_action', {
         sessionId,
         software: 'php',
         action: 'install',
         options: opts,
         displayName: `PHP ${selectedVersion}`,
-      })
+      }), sessionId)
       setLogStatus('done')
     } catch (e) {
       const msg = String(e)
@@ -425,13 +427,13 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     setLogStatus('running')
     setActionLabel(t('software.installingMysqlVersion', { version: `${displayName} ${versionStr}` }))
     try {
-      await invoke('server_software_action', {
+      await invokeWithSudo(() => invoke('server_software_action', {
         sessionId,
         software: 'mysql',
         action: 'install',
         options: selectedMysqlVersion,
         displayName: `${displayName} ${versionStr}`,
-      })
+      }), sessionId)
       setLogStatus('done')
     } catch (e) {
       const msg = String(e)
@@ -481,12 +483,12 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     setLogStatus('running')
     setActionLabel(`${action === 'install' ? 'Installing' : 'Uninstalling'} ${sw.display_name}`)
     try {
-      await invoke('custom_software_action', {
+      await invokeWithSudo(() => invoke('custom_software_action', {
         sessionId,
         packageName: sw.name,
         action,
         displayName: sw.display_name,
-      })
+      }), sessionId)
       setLogStatus('done')
     } catch (e) {
       const msg = String(e)
@@ -500,7 +502,13 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     switch (sw.name) {
       case 'nginx': return '/etc/nginx/nginx.conf'
       case 'mysql': return '/etc/mysql/my.cnf'
-      case 'postgresql': return `/etc/postgresql/${sw.version}/main/postgresql.conf`
+      case 'postgresql': {
+        // ponytail: prefer server-resolved real path (handles multi-cluster / non-apt layouts)
+        if (sw.config_path) return sw.config_path
+        // fallback: Debian/Ubuntu layout, major version only (psql -V reports e.g. 15.19)
+        if (sw.version) return `/etc/postgresql/${sw.version.split('.')[0]}/main/postgresql.conf`
+        return ''
+      }
       case 'redis': return '/etc/redis/redis.conf'
       case 'memcached': return '/etc/memcached.conf'
       case 'docker': return '/etc/docker/daemon.json'
@@ -563,9 +571,9 @@ export default function SoftwareRepo({ sessionId }: SoftwareRepoProps) {
     { key: 'web', label: t('software.webServer') },
     // ponytail: database category restored (only MySQL/MariaDB removed, Redis/PostgreSQL/Memcached kept)
     { key: 'database', label: t('software.database') },
+    { key: 'container', label: t('software.container') },
     { key: 'runtime', label: t('software.runtime') },
     { key: 'tools', label: t('software.tools') },
-    { key: 'container', label: t('software.container') },
     { key: 'custom', label: t('software.customCategory') },
   ]
 

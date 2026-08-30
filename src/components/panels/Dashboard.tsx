@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react'
-import { invoke } from '@tauri-apps/api/core'
+import { invoke } from '../../sudoPrompt'
 import { getVersion } from '@tauri-apps/api/app'
 import { open } from '@tauri-apps/plugin-shell'
 import { useTranslation } from 'react-i18next'
@@ -93,7 +93,7 @@ export default function Dashboard({ sessionId, onNavigate }: DashboardProps) {
   useEffect(() => {
     fetchData()
     // Auto-refresh every 30s only when tab is visible
-    let interval: number | undefined
+    let interval: ReturnType<typeof setInterval> | undefined
     
     const handleVisibilityChange = () => {
       if (document.hidden) {
@@ -118,7 +118,15 @@ export default function Dashboard({ sessionId, onNavigate }: DashboardProps) {
   }, [sessionId])
 
   if (!sessionId) {
-    return <div className="sp-empty">{t('dashboard.connectToView')}</div>
+    return (
+      <div className="sp-empty">
+        <div className="sp-welcome-hero">
+          <div className="sp-welcome-logo">LeePanel</div>
+          <div className="sp-welcome-tagline">{t('dashboard.tagline')}</div>
+          <div className="sp-welcome-hint">{t('dashboard.connectToView')}</div>
+        </div>
+      </div>
+    )
   }
 
   if (loading && !sysInfo) {
